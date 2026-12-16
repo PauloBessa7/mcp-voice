@@ -688,6 +688,42 @@ describe('POST /api/hooks/post-tool', () => {
     });
   });
 
+  describe('infraestrutura de voz não conta como uso de ferramenta', () => {
+    const post = (body: any) => fetch(`${server.url}/api/hooks/post-tool`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    });
+    const stop = (sid: string) => fetch(`${server.url}/api/hooks/stop`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session_id: sid })
+    }).then(r => r.json() as Promise<any>);
+    const bgKey = JSON.stringify(['bg', 'main']);
+
+    beforeEach(async () => {
+      await post({ session_id: 'active' }); // a primeira sessão vira a selecionada
+      await fetch(`${server.url}/api/background-voice-enforcement`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: true })
+      });
+    });
+
+    it('Bash com wait-voice.sh não altera lastToolUseTimestamp e o Stop aprova', async () => {
+      await post({ session_id: 'bg', tool_name: 'Bash', tool_input: { command: '/x/bin/wait-voice.sh bg', run_in_background: true } });
+      expect(server.sessions.get(bgKey)!.lastToolUseTimestamp).toBeNull();
+      expect((await stop('bg')).decision).toBe('approve');
+    });
+
+    it('leitura do arquivo de saída do waiter também é ignorada', async () => {
+      await post({ session_id: 'bg', tool_name: 'Bash', tool_input: { command: 'cat /private/tmp/claude-501/p/s/tasks/abc123.output' } });
+      await post({ session_id: 'bg', tool_name: 'Read', tool_input: { file_path: '/private/tmp/claude-501/p/s/tasks/abc123.output' } });
+      expect(server.sessions.get(bgKey)!.lastToolUseTimestamp).toBeNull();
+    });
+
+    it('outro Bash (ls) continua exigindo fala (regressão)', async () => {
+      await post({ session_id: 'bg', tool_name: 'Bash', tool_input: { command: 'ls -la' } });
+      expect(server.sessions.get(bgKey)!.lastToolUseTimestamp).toBeInstanceOf(Date);
+      const r = await stop('bg');
+      expect(r.decision).toBe('block');
+    });
+  });
+
   describe('edge cases', () => {
     it('should handle rapid successive post-tool calls', async () => {
       await fetch(`${server.url}/api/voice-active`, {

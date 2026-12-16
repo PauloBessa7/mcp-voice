@@ -17,7 +17,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { debugLog } from './debug.js';
 import { buildAllowedOrigins, originGuard, corsOriginCheck, isWebSocketOriginAllowed } from './origin-guard.js';
 import { SpeechRecognizer } from './speech-recognition.js';
-import { WaiterRegistry, getWakeMode, mountWaitUtterance } from './waiters.js';
+import { WaiterRegistry, getWakeMode, mountWaitUtterance, isVoiceInfraToolCall } from './waiters.js';
 import { StatuslineStore, mountStatusline } from './statusline.js';
 import { UsageTracker, applyStopResult, type MessageUsage } from './usage.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -971,7 +971,7 @@ app.post('/api/validate-action', (req: Request, res: Response) => {
 });
 
 // Unified hook handler
-function handleHookRequest(attemptedAction: 'tool' | 'speak' | 'stop' | 'post-tool', session?: SessionState): { decision: 'approve' | 'block', reason?: string } | Promise<{ decision: 'approve' | 'block', reason?: string }> {
+function handleHookRequest(attemptedAction: 'tool' | 'speak' | 'stop' | 'post-tool', session?: SessionState, opts: { ignoreToolUse?: boolean } = {}): { decision: 'approve' | 'block', reason?: string } | Promise<{ decision: 'approve' | 'block', reason?: string }> {
   const s = session || getActiveSessionOrFirst();
   const voiceActive = voicePreferences.voiceActive;
 
@@ -1011,7 +1011,7 @@ function handleHookRequest(attemptedAction: 'tool' | 'speak' | 'stop' | 'post-to
 
   // 3. Handle tool and post-tool actions
   if (attemptedAction === 'tool' || attemptedAction === 'post-tool') {
-    s.lastToolUseTimestamp = new Date();
+    if (!opts.ignoreToolUse) s.lastToolUseTimestamp = new Date();
     return { decision: 'approve' };
   }
 
@@ -1269,8 +1269,9 @@ app.post('/api/hooks/post-tool', (req: Request, res: Response) => {
   autoSelectIfNone(key);
 
   // Background session: still track tool use but don't show processing state in browser
+  const infra = isVoiceInfraToolCall(req.body);
   if (!isSelectedKey(key)) {
-    session.lastToolUseTimestamp = new Date();
+    if (!infra) session.lastToolUseTimestamp = new Date();
     debugLog(`[Hook] post-tool: key=${key} selected=false (approve, tracking tool use)`);
     res.json({ decision: 'approve' });
     return;
@@ -1279,7 +1280,7 @@ app.post('/api/hooks/post-tool', (req: Request, res: Response) => {
   // Signal that Claude is actively working (shows 'processing' in browser)
   serverAudioState.setHookActive(true);
 
-  const result = handleHookRequest('post-tool', session);
+  const result = handleHookRequest('post-tool', session, { ignoreToolUse: infra });
   res.json(result);
 });
 

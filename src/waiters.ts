@@ -85,6 +85,29 @@ export function buildWakeReason(scriptPath: string, sessionId: string): string {
   ].join('\n');
 }
 
+/**
+ * Chamadas de ferramenta que fazem parte do mecanismo de voz (iniciar o waiter ou ler a saída dele)
+ * não contam como "uso de ferramenta" para a regra "deve falar depois de usar ferramentas".
+ */
+export function isVoiceInfraToolCall(body: unknown): boolean {
+  const b = (body ?? {}) as { tool_name?: unknown; tool_input?: Record<string, unknown> };
+  const tool = typeof b.tool_name === 'string' ? b.tool_name : '';
+  const input = b.tool_input ?? {};
+  const outputFile = /\/tasks\/[^/\s]+\.output\b/;
+  if (tool === 'Bash') {
+    const cmd = typeof input.command === 'string' ? input.command : '';
+    if (cmd.includes('wait-voice.sh')) return true;
+    // leitura (cat/tail/head) do arquivo de saída de tarefa em segundo plano
+    if (/^\s*(cat|tail|head)\b/.test(cmd) && outputFile.test(cmd)) return true;
+    return false;
+  }
+  if (tool === 'Read' || tool === 'TaskOutput' || tool === 'BashOutput') {
+    const fp = typeof input.file_path === 'string' ? input.file_path : '';
+    return tool === 'Read' && outputFile.test(fp);
+  }
+  return false;
+}
+
 /** Resolve a chave composta a partir do parâmetro `session` (session_id puro ou chave composta JSON). */
 export function sessionKeyFromParam(param: string): { key: string; sessionId: string; agentId: string | null } {
   if (param.startsWith('[')) {

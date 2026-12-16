@@ -5,7 +5,7 @@ import { AddressInfo } from 'net';
 import cors from 'cors';
 import { randomUUID} from 'crypto';
 import path from 'path';
-import { WaiterRegistry, mountWaitUtterance, type WakeMode } from '../waiters.js';
+import { WaiterRegistry, mountWaitUtterance, isVoiceInfraToolCall, type WakeMode } from '../waiters.js';
 import { StatuslineStore, mountStatusline } from '../statusline.js';
 import { UsageTracker, applyStopResult, type MessageUsage } from '../usage.js';
 
@@ -906,7 +906,7 @@ export class TestServer {
 
       // Inactive session: still track tool use but don't route voice
       if (!this.isSelectedKey(key)) {
-        session.lastToolUseTimestamp = new Date();
+        if (!isVoiceInfraToolCall(req.body)) session.lastToolUseTimestamp = new Date();
         res.json({ decision: 'approve' });
         return;
       }
