@@ -20,6 +20,8 @@ import { SpeechRecognizer } from './speech-recognition.js';
 import { WaiterRegistry, getWakeMode, mountWaitUtterance, isVoiceInfraToolCall, sessionLabel } from './waiters.js';
 import { StatuslineStore, mountStatusline } from './statusline.js';
 import { UsageTracker, applyStopResult, type MessageUsage, type VoiceCost } from './usage.js';
+import { CallState, mountCall } from './call-state.js';
+import { buildSessionList, SessionsNotifier, sessionsSignature } from './session-view.js';
 import { toSpokenText } from './speakable.js';
 import { AttachmentStore, mountAttachments, formatUtteranceBody, type AttachmentInfo } from './attachments.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -552,6 +554,7 @@ interface SessionState {
   lastSpeakTimestamp: Date | null;
   lastActivity: Date;
   cwd: string | null;
+  lastHookAt: Date | null;
 }
 
 const sessions = new Map<string, SessionState>();
@@ -575,8 +578,10 @@ function getOrCreateSession(key: string, sessionId?: string, agentId?: string | 
       lastSpeakTimestamp: null,
       lastActivity: new Date(),
       cwd: null,
+      lastHookAt: null,
     };
     sessions.set(key, session);
+    setImmediate(() => sessionsNotifier.check());
     debugLog(`[Session] Created: key=${key} session=${sessionId || 'default'} agent=${agentId || 'main'} type=${agentType || 'none'}`);
   }
   session.lastActivity = new Date();
@@ -624,6 +629,7 @@ function cleanupSessions(): void {
   for (const [key, session] of sessions) {
     if (now - session.lastActivity.getTime() > SESSION_TTL_MS) {
       sessions.delete(key);
+      setImmediate(() => sessionsNotifier.check());
       const wasActive = key === selectedSessionKey;
       if (wasActive) selectedSessionKey = null;
       debugLog(`[Session] TTL cleanup: key=${key} lastActivity=${session.lastActivity.toISOString()}`);
@@ -819,12 +825,28 @@ attachmentStore.startSweeper();
 
 // Waiters em segundo plano (bin/wait-voice.sh): acordam o Claude ocioso quando o usuário fala
 const waiterRegistry = new WaiterRegistry();
-waiterRegistry.onChange((key, alive) => broadcastSseEvent({ type: 'waiter-status', sessionKey: key, alive }));
+waiterRegistry.onChange((key, alive) => {
+  broadcastSseEvent({ type: 'waiter-status', sessionKey: key, alive });
+  sessionsNotifier.check();
+});
+// Chamada contínua por sessão (heartbeat da página; expira em 45 s sem batimento)
+const callState = new CallState((key, active, since) => {
+  broadcastSseEvent({ type: 'call-status', sessionKey: key, active, since: since ? new Date(since).toISOString() : null });
+  sessionsNotifier.check();
+});
+callState.start();
+const sessionsNotifier = new SessionsNotifier(
+  () => sessionsSignature(currentSessionList()),
+  () => broadcastSseEvent({ type: 'sessions-changed' }),
+);
+sessionsNotifier.start();
+mountCall(app, callState, (k) => (sessions.has(k) ? k : (Array.from(sessions.values()).find(x => x.sessionId === k && !x.agentId)?.key ?? null)));
 const WAIT_VOICE_SCRIPT = path.join(__dirname, '..', 'bin', 'wait-voice.sh');
 mountWaitUtterance(app, {
   registry: waiterRegistry,
   getSession: (key, sessionId, agentId) => getOrCreateSession(key, sessionId, agentId, null),
   format: formatVoiceUtterances,
+  isInCall: (k) => callState.isActive(k),
 });
 
 // MCP server integration
@@ -1128,6 +1150,8 @@ function parseHookRequest(req: Request): { key: string; sessionId: string; agent
   const key = compositeKey(sessionId, agentId);
   const session = getOrCreateSession(key, sessionId, agentId, agentType);
   if (typeof req.body?.cwd === 'string' && req.body.cwd) session.cwd = req.body.cwd;
+  session.lastHookAt = new Date();
+  setImmediate(() => sessionsNotifier.check());
   return { key, sessionId, agentId, session };
 }
 
@@ -1879,28 +1903,20 @@ app.get('/api/background-voice-enforcement', (_req: Request, res: Response) => {
 });
 
 // API for session management
+function currentSessionList() {
+  return buildSessionList(Array.from(sessions.values()), {
+    selectedKey: selectedSessionKey,
+    registry: waiterRegistry,
+    isInCall: (k) => callState.isActive(k),
+  });
+}
 app.get('/api/sessions', (_req: Request, res: Response) => {
-  const sessionList = Array.from(sessions.values()).map(s => ({
-    key: s.key,
-    sessionId: s.sessionId,
-    agentId: s.agentId,
-    agentType: s.agentType,
-    isActive: s.key === selectedSessionKey,
-    lastActivity: s.lastActivity,
-    utteranceCount: s.queue.utterances.length,
-    messageCount: s.queue.messages.length,
-    pendingCount: s.queue.utterances.filter(u => u.status === 'pending').length,
-    label: sessionLabel(s.cwd, s.sessionId),
-    waiterAlive: waiterRegistry.isAlive(s.key),
-  }));
-
   res.json({
-    sessions: sessionList,
+    sessions: currentSessionList(),
     activeKey: selectedSessionKey,
   });
 });
 
-// Browser can switch selected session via POST (backward compat — browser also uses WS select-session)
 app.post('/api/active-session', (req: Request, res: Response) => {
   const { key } = req.body;
 

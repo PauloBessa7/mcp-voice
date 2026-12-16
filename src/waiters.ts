@@ -19,7 +19,7 @@ export function getWakeMode(env: NodeJS.ProcessEnv = process.env): WakeMode {
   return env.MCP_VOICE_HOOKS_WAKE_MODE === 'hold' ? 'hold' : 'background';
 }
 
-interface WaiterInfo { inflight: number; lastSeen: number }
+interface WaiterInfo { inflight: number; lastSeen: number; since: number }
 
 export class WaiterRegistry {
   private waiters = new Map<string, WaiterInfo>();
@@ -42,7 +42,9 @@ export class WaiterRegistry {
 
   /** Um poll começou para a sessão. */
   begin(key: string, now = Date.now()): void {
-    const w = this.waiters.get(key) || { inflight: 0, lastSeen: now };
+    let w = this.waiters.get(key);
+    if (w && !this.isAlive(key, now)) w = { inflight: 0, lastSeen: now, since: now };
+    w = w || { inflight: 0, lastSeen: now, since: now };
     w.inflight++;
     w.lastSeen = now;
     this.waiters.set(key, w);
@@ -74,6 +76,9 @@ export class WaiterRegistry {
     if (!w) return false;
     return w.inflight > 0 || now - w.lastSeen < this.graceMs;
   }
+
+  /** Desde quando o waiter está vivo (null se não estiver). */
+  aliveSince(key: string, now = Date.now()): number | null { return this.isAlive(key, now) ? (this.waiters.get(key)?.since ?? null) : null; }
 
   count(key: string): number { return this.waiters.get(key)?.inflight ?? 0; }
   lastSeen(key: string): number | null { return this.waiters.get(key)?.lastSeen ?? null; }
@@ -168,6 +173,8 @@ export interface WaitEndpointDeps {
   getSession(key: string, sessionId: string, agentId: string | null): { queue: QueueLike };
   format(utterances: Array<{ text: string; timestamp: Date; attachments?: Array<{ path: string }> }>): string;
   pollMs?: number;
+  /** Sessão em chamada: o poll fica mais rápido para acordar o Claude na hora. */
+  isInCall?(key: string): boolean;
 }
 
 /** GET /api/wait-utterance?session=<id>&timeout=<s> — long-poll; 200 com falas ou 204 no timeout. */
@@ -196,7 +203,8 @@ export function mountWaitUtterance(app: Express, deps: WaitEndpointDeps): void {
           return;
         }
         if (Date.now() >= deadline) break;
-        await new Promise(r => setTimeout(r, Math.min(pollMs, Math.max(1, deadline - Date.now()))));
+        const step = deps.isInCall?.(key) ? Math.min(pollMs, 20) : pollMs;
+        await new Promise(r => setTimeout(r, Math.min(step, Math.max(1, deadline - Date.now()))));
       }
       if (!closed) res.status(204).end();
     } finally {

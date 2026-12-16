@@ -8,6 +8,8 @@ import path from 'path';
 import fs from 'fs';
 import os from 'os';
 import { toSpokenText } from '../speakable.js';
+import { CallState, mountCall } from '../call-state.js';
+import { buildSessionList, SessionsNotifier, sessionsSignature } from '../session-view.js';
 import { AttachmentStore, mountAttachments, formatUtteranceBody, type AttachmentInfo } from '../attachments.js';
 import { WaiterRegistry, mountWaitUtterance, isVoiceInfraToolCall, sessionLabel, type WakeMode } from '../waiters.js';
 import { StatuslineStore, mountStatusline } from '../statusline.js';
@@ -229,11 +231,26 @@ export class TestServer {
   public lastStopTracking: Promise<unknown> = Promise.resolve();
   public waiterRegistry = new WaiterRegistry();
   public sessionCwds = new Map<string, string>();
+  public sessionHookAt = new Map<string, number>();
+  public callState = new CallState((key, active, since) => {
+    this.sseEvents.push({ type: 'call-status', sessionKey: key, active, since: since ? new Date(since).toISOString() : null });
+    this.sessionsNotifier.check();
+  });
+  public sessionsNotifier = new SessionsNotifier(
+    () => sessionsSignature(this.sessionList()),
+    () => this.sseEvents.push({ type: 'sessions-changed' }),
+  );
+  public sessionList() {
+    return buildSessionList(
+      Array.from(this.sessions.values()).map(s => ({ ...s, cwd: this.sessionCwds.get(s.key) ?? null, lastHookAt: this.sessionHookAt.has(s.key) ? new Date(this.sessionHookAt.get(s.key)!) : null })),
+      { selectedKey: this.selectedSessionKey, registry: this.waiterRegistry, isInCall: (k) => this.callState.isActive(k) },
+    );
+  }
   public wakeMode: WakeMode = 'hold'; // os testes antigos assumem "hold"; o servidor real usa "background" por padrão
   public waitScript = '/fake/bin/wait-voice.sh';
 
   constructor() {
-    this.waiterRegistry.onChange((key, alive) => this.sseEvents.push({ type: 'waiter-status', sessionKey: key, alive }));
+    this.waiterRegistry.onChange((key, alive) => { this.sseEvents.push({ type: 'waiter-status', sessionKey: key, alive }); this.sessionsNotifier.check(); });
     this.app = express();
     this.voicePreferences = {
       voiceActive: false,
@@ -257,6 +274,7 @@ export class TestServer {
     const agentType = body?.agent_type || null;
     const key = compositeKey(sessionId, agentId);
     if (typeof body?.cwd === 'string' && body.cwd) this.sessionCwds.set(key, body.cwd);
+    this.sessionHookAt.set(key, Date.now());
     return { key, sessionId, agentId, agentType };
   }
 
@@ -274,6 +292,7 @@ export class TestServer {
         lastActivity: new Date(),
       };
       this.sessions.set(key, session);
+      this.sessionsNotifier.check();
     }
     session.lastActivity = new Date();
     return session;
@@ -784,25 +803,13 @@ export class TestServer {
 
     // GET /api/sessions
     this.app.get('/api/sessions', (_req, res) => {
-      const sessionList = Array.from(this.sessions.values()).map(s => ({
-        key: s.key,
-        sessionId: s.sessionId,
-        agentId: s.agentId,
-        agentType: s.agentType,
-        isActive: s.key === this.selectedSessionKey,
-        lastActivity: s.lastActivity,
-        utteranceCount: s.queue.utterances.length,
-        messageCount: s.queue.messages.length,
-        pendingCount: s.queue.utterances.filter(u => u.status === 'pending').length,
-        label: sessionLabel(this.sessionCwds.get(s.key), s.sessionId),
-        waiterAlive: this.waiterRegistry.isAlive(s.key),
-      }));
-
       res.json({
-        sessions: sessionList,
+        sessions: this.sessionList(),
         activeKey: this.selectedSessionKey,
       });
     });
+
+    mountCall(this.app, this.callState, (k) => (this.sessions.has(k) ? k : (Array.from(this.sessions.values()).find(x => x.sessionId === k && !x.agentId)?.key ?? null)));
 
     // POST /api/active-session
     this.app.post('/api/active-session', (req, res) => {
@@ -840,6 +847,7 @@ export class TestServer {
       getSession: (key, sessionId, agentId) => this.getOrCreateSession(key, sessionId, agentId, null),
       format: (us) => `Assistant received voice input from the user (${us.length} utterance${us.length !== 1 ? 's' : ''}):\n\n${us.map(u => formatUtteranceBody(u)).join('\n')}`,
       pollMs: 10,
+      isInCall: (k) => this.callState.isActive(k),
     });
 
     // Hook endpoints for testing
