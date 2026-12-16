@@ -132,6 +132,10 @@ class MessengerClient {
 
         // TTS state
         this.speechRate = 1.0;
+        this.lastUserSpeechAt = -Infinity;
+        this.playbackMessages = new Map();
+        this.currentPlayback = null;
+        this.incomingAudio = null;
 
         // WebSocket audio capture state
         this.audioWs = null;
@@ -202,11 +206,13 @@ class MessengerClient {
                     // Server is the single source of truth for voice state
                     this.currentVoiceState = data.state;
                     this.updateVoiceStateUI(data.state);
+                } else if (data.type === 'speak') {
+                    this.receiveSpokenMessage(data);
                 } else if (data.type === 'tts-clear') {
-                    this.audioPlayer.clear();
+                    this.stopReplyPlayback();
                 } else if (data.type === 'waitStatus') {
                     this.handleWaitStatus(data.isWaiting);
-                } else if (data.type === 'usage-update') {
+                } else if (data.type === 'usage-update' || data.type === 'statusline-update') {
                     if (this.usagePanel) this.usagePanel.refresh();
                 } else if (data.type === 'terminal-text') {
                     this.loadData(); // traz terminalText/uso da mensagem sem esperar o polling
@@ -432,6 +438,7 @@ class MessengerClient {
     }
 
     switchActiveSession(key) {
+        this.stopReplyPlayback();
         this.selectedSessionKey = key;
         // Notify server-side speech recognition which session to target
         if (this.audioWs && this.audioWs.readyState === WebSocket.OPEN) {
@@ -444,6 +451,7 @@ class MessengerClient {
         // Reload conversation for selected session
         this.loadData();
         this.renderSessionList();
+        if (this.usagePanel) this.usagePanel.refresh();
     }
 
     loadPreferences() {
@@ -836,6 +844,8 @@ class MessengerClient {
     decorateAssistantBubble(bubble, message) {
         const meta = bubble.querySelector('.message-meta');
         if (!meta) return;
+        const playback = this.playbackMessages.get(message.id);
+        if (playback) this.renderPlaybackStatus(bubble, message.id);
         if (message.terminalText) {
             this.terminalTexts.set(message.id, message.terminalText);
             if (!meta.querySelector('.terminal-text-btn')) {
@@ -999,6 +1009,7 @@ class MessengerClient {
         this.recognition.onresult = (event) => {
             // Skip browser recognition results when using server recognition
             if (this.useServerRecognition) return;
+            if (Array.from(event.results).slice(event.resultIndex).some(r => r[0].transcript.trim())) this.noteUserSpeech();
             this.recognitionRetryDelay = 0;
 
             let interimTranscript = '';
@@ -1008,7 +1019,7 @@ class MessengerClient {
 
                 if (event.results[i].isFinal) {
                     this.isInterimText = false;
-                    const finalText = this.messageInput.value.trim();
+                    const finalText = transcript.trim();
                     this.sendMessage(finalText);
                     this.messageInput.value = '';
                 } else {
@@ -1174,9 +1185,7 @@ class MessengerClient {
                 }
             } else if (event.data instanceof ArrayBuffer) {
                 // Binary frame = TTS audio PCM data
-                if (this.audioPlayer.ttsActive) {
-                    this.audioPlayer.playPCMChunk(event.data);
-                }
+                this.handleAudioChunk(event.data);
             }
         };
 
@@ -1185,7 +1194,7 @@ class MessengerClient {
             this.wsConnected = false;
             this.audioWs = null;
             // Reset TTS playback state and unmute mic on disconnect
-            this.audioPlayer.clear();
+            this.stopReplyPlayback();
             this._micMuted = false;
             // Reconnect if still listening
             if (this.isListening) {
@@ -1198,11 +1207,29 @@ class MessengerClient {
         };
     }
 
+    handleAudioChunk(pcm) {
+        const incoming = this.incomingAudio;
+        if (incoming && !incoming.skip && this.audioPlayer.ttsActive) {
+            if (!incoming.isSfx && this.userIsSpeaking()) {
+                incoming.skip = true;
+                this.stopReplyPlayback();
+                this.setPlaybackStatus(incoming.messageId, 'unread', true);
+            } else {
+                this.audioPlayer.playPCMChunk(pcm);
+                if (!incoming.isSfx && this.audioPlayer.scheduledSources.length && !this.currentPlayback) {
+                    this.currentPlayback = { messageId: incoming.messageId, audioId: incoming.audioId };
+                    this.setPlaybackStatus(incoming.messageId, 'playing');
+                }
+            }
+        }
+    }
+
     handleWsMessage(msg) {
         switch (msg.type) {
             case 'transcript-interim':
                 // Display interim transcript in the message input (display only)
                 if (this.useServerRecognition) {
+                    if (msg.text && msg.text.trim()) this.noteUserSpeech();
                     this.messageInput.value = msg.text;
                     this.isInterimText = true;
                     this.autoGrowTextarea();
@@ -1211,6 +1238,7 @@ class MessengerClient {
             case 'transcript-final':
                 // Server already created the utterance — just display it
                 if (this.useServerRecognition) {
+                    if (msg.text && msg.text.trim()) this.noteUserSpeech();
                     this.messageInput.value = '';
                     this.isInterimText = false;
                     this.messageInput.style.height = 'auto';
@@ -1220,29 +1248,32 @@ class MessengerClient {
                 break;
             case 'tts-start': {
                 const isSfx = msg.kind === 'sfx';
-                console.log('[WS] TTS start:', msg.audioId, 'sampleRate:', msg.sampleRate, 'kind:', msg.kind || 'tts');
-                this.audioPlayer.prepareForPlayback(msg.sampleRate, msg.audioId);
-                if (!isSfx) {
-                    // Echo suppression: mute mic audio streaming during TTS playback
-                    this._muteAudioCapture(true);
+                const state = this.playbackMessages.get(msg.messageId);
+                if (!isSfx && !state) this.setPlaybackStatus(msg.messageId, 'unread');
+                const skip = isSfx ? this.userIsSpeaking() || this.audioPlayer.isPlaying() || !!this.currentPlayback
+                    : this.userIsSpeaking() || !!state?.deferred || !!this.currentPlayback?.utterance;
+                this.incomingAudio = { ...msg, isSfx, skip };
+                if (skip) {
+                    if (!isSfx) this.setPlaybackStatus(msg.messageId, 'unread', true);
+                } else {
+                    this.audioPlayer.prepareForPlayback(msg.sampleRate, msg.audioId);
                 }
+                // Mantém captura ativa: o reconhecimento precisa detectar interrupções.
                 break;
             }
             case 'tts-end': {
-                const isSfx = msg.kind === 'sfx';
-                this.debugLog('[WS] TTS end:', msg.audioId, 'kind:', msg.kind || 'tts');
-                this.audioPlayer.finishPlayback();
-                if (!isSfx) {
-                    // Wait for actual audio playback to finish, then ack and unmute
-                    // (streaming finishes faster than playback)
-                    this._waitForPlaybackThenAck(msg.audioId);
+                const incoming = this.incomingAudio;
+                if (!incoming || incoming.audioId !== msg.audioId) break;
+                if (!incoming.skip) this.audioPlayer.finishPlayback();
+                if (!incoming.isSfx) {
+                    if (incoming.skip) this.ackPlayback(msg.audioId);
+                    else this._waitForPlaybackThenAck(msg.audioId, incoming.messageId);
                 }
+                this.incomingAudio = null;
                 break;
             }
             case 'tts-clear':
-                this.debugLog('[WS] TTS clear');
-                this.audioPlayer.clear();
-                this._muteAudioCapture(false);
+                this.stopReplyPlayback();
                 break;
             case 'pong':
                 this.debugLog('[WS] Received pong');
@@ -1260,21 +1291,113 @@ class MessengerClient {
         this._micMuted = mute;
     }
 
-    _waitForPlaybackThenAck(audioId) {
-        // Poll until AudioPlayer finishes all scheduled playback, then:
-        // 1. Send tts-ack to server (so it knows playback is truly done)
-        // 2. Unmute mic
+    ackPlayback(audioId) {
+        if (audioId && this.audioWs && this.audioWs.readyState === WebSocket.OPEN) {
+            this.audioWs.send(JSON.stringify({ type: 'tts-ack', audioId }));
+        }
+    }
+
+    _waitForPlaybackThenAck(audioId, messageId) {
         const checkDone = () => {
-            if (!this.audioPlayer.isPlaying()) {
-                if (this.audioWs && this.audioWs.readyState === WebSocket.OPEN) {
-                    this.audioWs.send(JSON.stringify({ type: 'tts-ack', audioId }));
+            if (!this.audioPlayer.isPlaying() || this.currentPlayback?.audioId !== audioId) {
+                this.ackPlayback(audioId);
+                if (this.currentPlayback?.audioId === audioId) {
+                    this.currentPlayback = null;
+                    this.setPlaybackStatus(messageId, 'read');
                 }
-                this._muteAudioCapture(false);
             } else {
                 setTimeout(checkDone, 100);
             }
         };
         setTimeout(checkDone, 100);
+    }
+
+    userIsSpeaking() { return Date.now() - this.lastUserSpeechAt < 1500; }
+
+    noteUserSpeech() {
+        this.lastUserSpeechAt = Date.now();
+        if (this.incomingAudio && !this.incomingAudio.isSfx) {
+            this.incomingAudio.skip = true;
+            this.setPlaybackStatus(this.incomingAudio.messageId, 'unread', true);
+        }
+        this.stopReplyPlayback();
+    }
+
+    receiveSpokenMessage(data) {
+        if (data.sessionKey && this.selectedSessionKey && data.sessionKey !== this.selectedSessionKey) return;
+        if (!data.messageId) return;
+        const old = this.playbackMessages.get(data.messageId);
+        const deferred = this.userIsSpeaking() || !!old?.deferred;
+        this.playbackMessages.set(data.messageId, { ...old, text: data.text, status: old?.status || 'unread', deferred });
+        this.updateConversation([{ id: data.messageId, role: 'assistant', text: data.text, timestamp: new Date() }]);
+    }
+
+    setPlaybackStatus(messageId, status, deferred) {
+        if (!messageId) return;
+        const old = this.playbackMessages.get(messageId) || {};
+        this.playbackMessages.set(messageId, { ...old, status, deferred: deferred ?? old.deferred });
+        const bubble = Array.from(this.conversationMessages.querySelectorAll('.message-bubble')).find(b => b.dataset.messageId === messageId);
+        if (bubble) this.renderPlaybackStatus(bubble, messageId);
+    }
+
+    renderPlaybackStatus(bubble, messageId) {
+        const state = this.playbackMessages.get(messageId);
+        const meta = bubble.querySelector('.message-meta');
+        if (!state || !meta) return;
+        if (!state.text) state.text = bubble.querySelector('.message-text').textContent;
+        meta.querySelector('.playback-status')?.remove();
+        if (state.status === 'read') return;
+        const label = document.createElement('span');
+        label.className = 'playback-status';
+        if (state.status === 'playing') {
+            label.textContent = '🔊';
+            label.setAttribute('aria-label', 'Lendo mensagem');
+        } else {
+            label.textContent = state.status === 'interrupted' ? 'interrompida ' : 'não lida ';
+            const play = document.createElement('button');
+            play.type = 'button';
+            play.className = 'replay-btn';
+            play.textContent = '▶';
+            play.setAttribute('aria-label', 'Ler mensagem em voz alta');
+            play.onclick = () => this.replayMessage(messageId);
+            label.appendChild(play);
+        }
+        meta.appendChild(label);
+    }
+
+    stopReplyPlayback() {
+        const current = this.currentPlayback;
+        this.currentPlayback = null;
+        if (this.incomingAudio) this.incomingAudio.skip = true;
+        this.audioPlayer.clear();
+        if (current?.utterance) window.speechSynthesis?.cancel();
+        if (current) {
+            this.setPlaybackStatus(current.messageId, 'interrupted', true);
+            this.ackPlayback(current.audioId);
+        }
+        this._muteAudioCapture(false);
+    }
+
+    replayMessage(messageId) {
+        const state = this.playbackMessages.get(messageId);
+        if (!state?.text || !window.speechSynthesis || this.userIsSpeaking()) return;
+        this.stopReplyPlayback();
+        const utterance = new SpeechSynthesisUtterance(state.text);
+        utterance.lang = 'pt-BR';
+        utterance.rate = Math.max(0.25, Math.min(3, this.speechRate / 200));
+        const current = { messageId, utterance };
+        this.currentPlayback = current;
+        utterance.onstart = () => {
+            if (this.currentPlayback === current) this.setPlaybackStatus(messageId, 'playing');
+        };
+        const finish = (status) => {
+            if (this.currentPlayback !== current) return;
+            this.currentPlayback = null;
+            this.setPlaybackStatus(messageId, status, status !== 'read');
+        };
+        utterance.onend = () => finish('read');
+        utterance.onerror = () => finish('interrupted');
+        window.speechSynthesis.speak(utterance);
     }
 
     scheduleWsReconnect() {

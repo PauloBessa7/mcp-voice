@@ -6,6 +6,7 @@ import cors from 'cors';
 import { randomUUID} from 'crypto';
 import path from 'path';
 import { WaiterRegistry, mountWaitUtterance, type WakeMode } from '../waiters.js';
+import { StatuslineStore, mountStatusline } from '../statusline.js';
 import { UsageTracker, applyStopResult, type MessageUsage } from '../usage.js';
 
 // Mock execAsync for testing - we don't want to actually run TTS
@@ -205,6 +206,10 @@ export class TestServer {
   public speakWhitelist = new Map<string, { count: number; expiry: number; sessionKey: string }>();
   private whitelistTTL = 5000;
   public backgroundVoiceEnforcement = false;
+  public sseEvents: Record<string, unknown>[] = [];
+  public statuslineStore = new StatuslineStore((sessionId, snapshot) => {
+    this.sseEvents.push({ type: 'statusline-update', sessionId, snapshot });
+  });
   public usageTracker = new UsageTracker(process.env.MCP_VOICE_HOOKS_USAGE_FILE);
   public lastStopTracking: Promise<unknown> = Promise.resolve();
   public waiterRegistry = new WaiterRegistry();
@@ -438,6 +443,8 @@ export class TestServer {
       });
     });
 
+    mountStatusline(this.app, this.statuslineStore, () => this.getActiveSessionOrFirst().sessionId);
+
     // GET /api/usage
     this.app.get('/api/usage', (req, res) => {
       res.json(this.usageTracker.query({
@@ -578,13 +585,12 @@ export class TestServer {
           ? (this.sessions.get(whitelistSessionKey) || this.getActiveSessionOrFirst())
           : this.getActiveSessionOrFirst();
 
+        const message = session.queue.addAssistantMessage(text);
         if (isBrowserSelected) {
+          this.sseEvents.push({ type: 'speak', text, messageId: message.id, sessionKey: speakingSessionKey });
           // Use macOS say command for TTS (mocked in tests)
           await execAsync(`say "${text.replace(/"/g, '\\"')}"`);
         }
-
-        // Store assistant's response in conversation history (always, regardless of selection)
-        session.queue.addAssistantMessage(text);
 
         // Mark all delivered utterances as responded
         const deliveredUtterances = session.queue.utterances.filter(u => u.status === 'delivered');
@@ -597,6 +603,7 @@ export class TestServer {
         res.json({
           success: true,
           message: 'Text spoken successfully',
+          messageId: message.id,
           respondedCount: deliveredUtterances.length
         });
       } catch (error) {
@@ -811,7 +818,8 @@ export class TestServer {
           sessionId: session.sessionId,
           cwd: req.body.cwd,
           lastAssistantMessage: req.body.last_assistant_message,
-          messages: session.queue.messages.map(m => ({ id: m.id, role: m.role, text: m.text, timestamp: m.timestamp })),
+          fiveHour: this.statuslineStore.get(session.sessionId)?.five_hour,
+          messages: session.queue.messages.map(m => ({ id: m.id, role: m.role, text: m.text, timestamp: m.timestamp, status: m.status })),
         }).then(result => {
           const last = result && session.queue.messages.find(m => m.id === result.assistantMessageId);
           if (result && last) applyStopResult(last, result);

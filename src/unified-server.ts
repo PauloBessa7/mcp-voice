@@ -18,6 +18,7 @@ import { debugLog } from './debug.js';
 import { buildAllowedOrigins, originGuard, corsOriginCheck, isWebSocketOriginAllowed } from './origin-guard.js';
 import { SpeechRecognizer } from './speech-recognition.js';
 import { WaiterRegistry, getWakeMode, mountWaitUtterance } from './waiters.js';
+import { StatuslineStore, mountStatusline } from './statusline.js';
 import { UsageTracker, applyStopResult, type MessageUsage } from './usage.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
@@ -57,6 +58,7 @@ interface TtsQueueItem {
   text: string;
   rate: number;
   sessionKey: string | null;
+  messageId?: string;
   resolve: (audioId: string) => void;
   reject: (err: Error) => void;
 }
@@ -92,10 +94,11 @@ async function processTtsQueue() {
     const wsClient = findWsClientForSession(targetKey);
     if (wsClient && wsClient.ws.readyState === WebSocket.OPEN) {
       serverAudioState.setTtsActive(true);
-      await streamTtsOverWs(wsClient, filePath, audioId, 'tts');
+      const ack = waitForTtsAck(audioId); // registra antes de transmitir: o cliente pode pular a leitura
+      await streamTtsOverWs(wsClient, filePath, audioId, 'tts', item.messageId);
       // Wait for browser to confirm playback is complete (tts-ack)
       // before clearing ttsActive — streaming finishes faster than playback
-      await waitForTtsAck(audioId);
+      await ack;
       serverAudioState.setTtsActive(false);
     } else {
       debugLog(`[TTS] No WebSocket client found for session — skipping audio delivery (text already sent via SSE)`);
@@ -110,9 +113,9 @@ async function processTtsQueue() {
   }
 }
 
-function enqueueTts(text: string, rate: number, sessionKey: string | null = null): Promise<string> {
+function enqueueTts(text: string, rate: number, sessionKey: string | null = null, messageId?: string): Promise<string> {
   return new Promise((resolve, reject) => {
-    ttsQueue.push({ text, rate, sessionKey, resolve, reject });
+    ttsQueue.push({ text, rate, sessionKey, messageId, resolve, reject });
     processTtsQueue();
   });
 }
@@ -1161,6 +1164,10 @@ function logHookRequest(req: Request, endpoint: string): void {
 }
 
 // Histórico de consumo + texto do terminal (lidos do transcript a cada Stop)
+const statuslineStore = new StatuslineStore((sessionId, snapshot) => {
+  broadcastSseEvent({ type: 'statusline-update', sessionId, snapshot });
+});
+mountStatusline(app, statuslineStore, () => getActiveSessionOrFirst().sessionId);
 const usageTracker = new UsageTracker();
 usageTracker.onRecord((record) => {
   broadcastSseEvent({ type: 'usage-update', record });
@@ -1182,7 +1189,8 @@ function trackStopUsage(req: Request, session: SessionState): void {
       sessionId: session.sessionId,
       cwd: typeof body.cwd === 'string' ? body.cwd : undefined,
       lastAssistantMessage: body.last_assistant_message,
-      messages: session.queue.messages.map(m => ({ id: m.id, role: m.role, text: m.text, timestamp: m.timestamp })),
+      fiveHour: statuslineStore.get(session.sessionId)?.five_hour,
+      messages: session.queue.messages.map(m => ({ id: m.id, role: m.role, text: m.text, timestamp: m.timestamp, status: m.status })),
     }).then((result) => {
       if (!result) return;
       const last = session.queue.messages.find(m => m.id === result.assistantMessageId);
@@ -1376,9 +1384,9 @@ app.get('/api/tts-events', (req: Request, res: Response) => {
 
 // Helper function to notify TTS clients viewing a specific session.
 // Only sends to clients watching the given session (or all clients if viewingKey is null).
-function notifyTTSClients(text: string, sessionKey?: string) {
+function notifyTTSClients(text: string, sessionKey?: string, messageId?: string) {
   const targetKey = sessionKey || selectedSessionKey;
-  const message = JSON.stringify({ type: 'speak', text, sessionKey: targetKey });
+  const message = JSON.stringify({ type: 'speak', text, messageId, sessionKey: targetKey });
   ttsClients.forEach((viewingKey, client) => {
     // Send to clients watching the target session (null means "watching selected")
     if (viewingKey === null || viewingKey === targetKey) {
@@ -1694,14 +1702,14 @@ function findWavDataOffset(buf: Buffer): number {
 // Per-client output mutex prevents interleaved binary frames when TTS and SFX
 // streams fire close together. Uses acquire/release pattern — the body runs from
 // both fulfillment and rejection paths of the prior chain entry.
-async function streamTtsOverWs(client: WsAudioClient, filePath: string, audioId: string, kind: 'tts' | 'sfx' = 'tts'): Promise<void> {
+async function streamTtsOverWs(client: WsAudioClient, filePath: string, audioId: string, kind: 'tts' | 'sfx' = 'tts', messageId?: string): Promise<void> {
   let streamError: Error | null = null;
   let releaseResolve: () => void;
   const released = new Promise<void>(r => { releaseResolve = r; });
 
   const runBody = async () => {
     try {
-      await _streamTtsOverWsInner(client, filePath, audioId, kind);
+      await _streamTtsOverWsInner(client, filePath, audioId, kind, messageId);
     } catch (e) {
       streamError = e instanceof Error ? e : new Error(String(e));
     } finally {
@@ -1716,12 +1724,13 @@ async function streamTtsOverWs(client: WsAudioClient, filePath: string, audioId:
   if (streamError) throw streamError;
 }
 
-async function _streamTtsOverWsInner(client: WsAudioClient, filePath: string, audioId: string, kind: 'tts' | 'sfx'): Promise<void> {
+async function _streamTtsOverWsInner(client: WsAudioClient, filePath: string, audioId: string, kind: 'tts' | 'sfx', messageId?: string): Promise<void> {
   const { ws } = client;
 
   // Send tts-start with kind field
   ws.send(JSON.stringify({
     type: 'tts-start',
+    messageId,
     audioId,
     sampleRate: 22050,
     channels: 1,
@@ -1749,6 +1758,7 @@ async function _streamTtsOverWsInner(client: WsAudioClient, filePath: string, au
   if (ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify({
       type: 'tts-end',
+      messageId,
       audioId,
       kind,
     }));
@@ -1917,22 +1927,21 @@ app.post('/api/speak', async (req: Request, res: Response) => {
       ? (sessions.get(whitelistSessionKey) || getActiveSessionOrFirst())
       : getActiveSessionOrFirst();
 
+    const message = session.queue.addAssistantMessage(text);
+
     if (isBrowserSelected) {
       // Send text via SSE for conversation display + browser TTS
-      notifyTTSClients(text, speakingSessionKey || undefined);
+      notifyTTSClients(text, speakingSessionKey || undefined, message.id);
       debugLog(`[Speak] Sent text to browser: "${text}"`);
 
       // Render TTS audio via macOS say command and stream over WebSocket
-      enqueueTts(text, voicePreferences.speechRate, speakingSessionKey).catch(err => {
+      enqueueTts(text, voicePreferences.speechRate, speakingSessionKey, message.id).catch(err => {
         debugLog(`[Speak] Failed to render system voice audio: ${err}`);
       });
     } else {
       // Background session — store in conversation history but no TTS audio
       debugLog(`[Speak] Background session ${speakingSessionKey} — storing without TTS: "${text.slice(0, 30)}..."`);
     }
-
-    // Store assistant's response in conversation history
-    session.queue.addAssistantMessage(text);
 
     // Mark all delivered utterances as responded
     const deliveredUtterances = session.queue.utterances.filter(u => u.status === 'delivered');
@@ -1952,6 +1961,7 @@ app.post('/api/speak', async (req: Request, res: Response) => {
     res.json({
       success: true,
       message: 'Text spoken successfully',
+      messageId: message.id,
       respondedCount: deliveredUtterances.length
     });
   } catch (error) {

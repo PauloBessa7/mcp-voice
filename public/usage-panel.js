@@ -60,11 +60,13 @@
                 const startOfDay = new Date();
                 startOfDay.setHours(0, 0, 0, 0);
                 const key = this.getSessionKey();
-                const [today, session] = await Promise.all([
+                const [today, session, status] = await Promise.all([
                     this.fetchUsage(`since=${encodeURIComponent(startOfDay.toISOString())}`),
-                    key ? this.fetchUsage(`session=${encodeURIComponent(key)}&limit=200`) : Promise.resolve({ records: [], aggregates: { total: null } }),
+                    key ? this.fetchUsage(`session=${encodeURIComponent(key)}`) : Promise.resolve({ records: [], aggregates: { total: null } }),
+                    key ? fetch(`${this.baseUrl}/api/statusline?session=${encodeURIComponent(key)}`).then(r => r.json()) : Promise.resolve({ snapshot: null }),
                 ]);
-                this.render(today, session);
+                if (key !== this.getSessionKey()) return;
+                this.render(today, session, status.snapshot);
             } catch (e) {
                 this.body.textContent = 'Não foi possível carregar o consumo.';
             }
@@ -78,6 +80,11 @@
                 ['Cache lido', t.cache_read_input_tokens],
                 ['Cache gravado', t.cache_creation_input_tokens],
                 ['Saída', t.output_tokens],
+                ['≈ Voz enviada', t.userVoiceTokens],
+                ['≈ Resposta falada', t.spokenTokens],
+                ['≈ Terminal', t.terminalTokens],
+                ['Pensamento', t.thinkingTokens],
+                ['≈ Outras saídas', t.otherOutputTokens],
             ] : [];
             if (!t || !t.turns) {
                 card.appendChild(el('p', 'usage-empty', 'Sem turnos registrados.'));
@@ -135,9 +142,40 @@
             return svg;
         }
 
-        render(today, session) {
+        limitCard(snapshot) {
+            const card = el('div', 'usage-card');
+            const w = snapshot && snapshot.five_hour;
+            if (!w || w.used_percentage == null) {
+                card.appendChild(el('p', 'usage-empty', 'sem dados do limite — a barra de status da sessão de voz envia esse número'));
+                return card;
+            }
+            const reset = w.resets_at ? ` (reinicia às ${new Date(w.resets_at * 1000).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })})` : '';
+            card.appendChild(el('p', null, `Limite de 5h: ${w.used_percentage.toLocaleString('pt-BR')}%${reset}`));
+            const progress = el('progress', 'usage-limit');
+            progress.max = 100;
+            progress.value = w.used_percentage;
+            progress.setAttribute('aria-label', 'Limite de 5 horas utilizado');
+            card.appendChild(progress);
+            if (w.resets_at && w.resets_at * 1000 <= Date.now()) card.appendChild(el('p', 'usage-sub', 'Janela encerrada; aguardando atualização da barra de status.'));
+            return card;
+        }
+
+        breakdown(r) {
+            const details = el('details', 'usage-breakdown');
+            details.appendChild(el('summary', null, 'Ver divisão'));
+            const rows = [
+                ['≈ Voz enviada', r.userVoiceTokens], ['≈ Resposta falada', r.spokenTokens],
+                ['≈ Terminal', r.terminalTokens], ['Pensamento', r.thinkingTokens], ['≈ Outras saídas', r.otherOutputTokens],
+                ['Cache lido', r.cache_read_input_tokens], ['Cache gravado', r.cache_creation_input_tokens], ['Entrada', r.input_tokens],
+            ];
+            rows.forEach(([label, value]) => details.appendChild(el('div', null, `${label}: ${value == null ? '—' : Number(value).toLocaleString('pt-BR')}`)));
+            return details;
+        }
+
+        render(today, session, snapshot) {
             const b = this.body;
             b.textContent = '';
+            b.appendChild(this.limitCard(snapshot));
             const cards = el('div', 'usage-cards');
             cards.appendChild(this.totalsCard('Hoje', today.aggregates && today.aggregates.total));
             cards.appendChild(this.totalsCard('Sessão atual', session.aggregates && session.aggregates.total));
@@ -159,12 +197,14 @@
                 b.appendChild(el('h4', 'usage-section', 'Turnos recentes'));
                 const table = el('table', 'usage-table');
                 const head = el('tr');
-                ['Hora', 'Pedido', '↑', '↓'].forEach(h => head.appendChild(el('th', null, h)));
+                ['Hora', 'Pedido / divisão', '↑', '↓', 'Δ 5h'].forEach(h => head.appendChild(el('th', null, h)));
                 table.appendChild(head);
                 recs.slice(-30).reverse().forEach(r => {
                     const tr = el('tr');
                     tr.appendChild(el('td', null, new Date(r.timestamp).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })));
-                    const what = el('td', 'usage-what', r.userText || r.spokenText || '—');
+                    const what = el('td', 'usage-what');
+                    what.appendChild(el('div', 'usage-prompt', r.userText || r.spokenText || '—'));
+                    what.appendChild(this.breakdown(r));
                     what.title = (r.userText || '') + (r.spokenText ? '\n→ ' + r.spokenText : '');
                     tr.appendChild(what);
                     const up = el('td', 'num', fmt(inputTotal(r)));
@@ -173,6 +213,7 @@
                     const down = el('td', 'num', fmt(r.output_tokens));
                     if (r.sidechain_output_tokens) down.title = `+ ${fmt(r.sidechain_output_tokens)} em subagentes`;
                     tr.appendChild(down);
+                    tr.appendChild(el('td', 'num', r.fiveHourPctDelta == null ? '—' : '+' + r.fiveHourPctDelta.toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + '%'));
                     table.appendChild(tr);
                 });
                 b.appendChild(table);
@@ -181,7 +222,12 @@
             }
 
             b.appendChild(el('p', 'usage-help',
-                'A voz (reconhecimento e fala) é feita pelo navegador e não gasta tokens. O custo vem do modelo reler o contexto a cada chamada (↑ = entrada + cache, ↓ = saída).'));
+                'Reler a conversa (cache lido) domina o consumo. A voz em si, capturada/reproduzida pelo navegador, não gasta tokens do modelo. Responder em duas versões (falada + terminal) adiciona saída.'));
+            const help = el('details', 'usage-breakdown');
+            help.appendChild(el('summary', null, 'Como os valores são calculados'));
+            help.appendChild(el('p', null, '≈ Voz enviada e resposta falada: soma de caracteres ÷ 4, arredondados para cima por texto. ≈ Terminal: caracteres ÷ 4, arredondados para cima. Pensamento, entrada e caches vêm do transcript; pensamento ausente conta como zero. ≈ Outras saídas (ferramentas e outros textos): saída − fala − terminal − pensamento, mínimo zero.'));
+            help.appendChild(el('p', null, 'A divisão cobre novos registros; registros antigos aparecem com —. ↑ = entrada + cache; ↓ = saída. Subagentes são contabilizados à parte. O percentual de 5h vem da barra de status, não é estimado a partir de tokens.'));
+            b.appendChild(help);
         }
     }
 

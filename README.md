@@ -208,3 +208,51 @@ When running in MCP-managed mode, the browser will automatically open if no fron
   }
 }
 ```
+
+## Fork local: consumo e barra de status
+
+O painel **Consumo** mostra totais de hoje e da sessão, a divisão por turno
+(em **Ver divisão**) e o limite de 5 horas informado pelo Claude Code.
+Para enviar esse limite, configure o comando de status da sessão de voz
+com o caminho absoluto desta cópia (ajuste o caminho se necessário):
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "/Users/paulobessa/Documents/mcp-voice-hooks/bin/statusline.sh"
+  }
+}
+```
+
+O script imprime uma linha curta e envia o JSON recebido para `/api/statusline`
+em segundo plano, com timeout de um segundo. Respeita `MCP_VOICE_HOOKS_PORT`.
+Sem `session_id` o servidor aceita a chamada, mas não atribui os dados a uma
+sessão. Campos ausentes permanecem desconhecidos. O servidor mantém apenas
+limites de 5h/7 dias, modelo e horário em memória; o próximo Stop salva o
+percentual de 5h no registro de consumo. O delta compara registros da mesma
+sessão e fica desconhecido se faltar percentual ou houver reset da janela
+(prazo anterior vencido, prazo alterado ou percentual reduzido).
+
+As estimativas marcadas com **≈** usam `Math.ceil(text.length / 4)`:
+
+- Entrada de voz: soma por texto entregue ao Claude, excluindo falas pendentes.
+- Resposta falada: soma dos inputs `text` de ferramentas cujo nome termina em
+  `speak`, no transcript; chamadas repetidas são deduplicadas por ID de ferramenta.
+- Terminal: texto final do hook Stop, ou o texto extraído do transcript.
+- Pensamento: `output_tokens_details.thinking_tokens`, deduplicado por
+  `message.id` pelo maior valor, como os demais contadores; ausente equivale a zero.
+- Outras saídas: `max(0, output_tokens - spokenTokens - terminalTokens - thinkingTokens)`.
+
+Entrada e caches continuam sendo contadores exatos do transcript. A divisão
+refere-se ao agente principal; os contadores de subagentes continuam separados.
+Registros antigos não são recalculados; os novos totais da divisão cobrem somente
+os registros que contêm esses campos. O percentual do plano vem da barra de
+status e não é calculado com base nos tokens estimados.
+
+Se houver resultado de reconhecimento nos últimos 1,5 segundos, novas respostas
+ficam **não lidas**. Falar durante a reprodução a interrompe. O botão **▶** relê
+localmente pelo sintetizador do navegador em pt-BR, sem chamar o modelo nem
+registrar outra resposta. **🔊** identifica o balão em reprodução. É necessário
+um navegador com Speech Synthesis para essa releitura; a entrega ao Claude
+independe da reprodução.

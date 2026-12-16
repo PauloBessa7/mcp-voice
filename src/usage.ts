@@ -5,7 +5,17 @@ import os from 'os';
 import path from 'path';
 import { randomUUID } from 'crypto';
 
-export interface UsageRecord {
+export interface TurnBreakdown {
+  userVoiceTokens: number;
+  spokenTokens: number;
+  terminalTokens: number;
+  thinkingTokens: number;
+  otherOutputTokens: number;
+}
+
+export const estimateTokens = (text: string): number => Math.ceil(text.length / 4);
+
+export interface UsageRecord extends TurnBreakdown {
   id: string;
   timestamp: string;
   sessionId: string;
@@ -24,9 +34,13 @@ export interface UsageRecord {
   userText?: string;
   spokenText?: string;
   assistantMessageId?: string;
+  fiveHourPctAtStop: number | null;
+  fiveHourPctDelta: number | null;
+  fiveHourResetsAt: number | null;
 }
 
 export interface TurnSummary {
+  thinkingTokens: number;
   calls: number;
   input_tokens: number;
   cache_read_input_tokens: number;
@@ -150,10 +164,11 @@ export function summarizeTurn(entries: TranscriptEntry[]): TurnSummary {
     for (const k of ['input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'output_tokens']) {
       cur.u[k] = Math.max(cur.u[k] || 0, num(usage[k]));
     }
+    cur.u.thinkingTokens = Math.max(cur.u.thinkingTokens || 0, num(usage.output_tokens_details?.thinking_tokens));
     byId.set(id, cur);
   }
   const s: TurnSummary = {
-    calls: 0, input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0,
+    thinkingTokens: 0, calls: 0, input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0,
     sidechain_calls: 0, sidechain_input_tokens: 0, sidechain_cache_read_input_tokens: 0,
     sidechain_cache_creation_input_tokens: 0, sidechain_output_tokens: 0, models: [],
   };
@@ -167,6 +182,7 @@ export function summarizeTurn(entries: TranscriptEntry[]): TurnSummary {
       s.sidechain_cache_creation_input_tokens += c.u.cache_creation_input_tokens || 0;
       s.sidechain_output_tokens += c.u.output_tokens || 0;
     } else {
+      s.thinkingTokens += c.u.thinkingTokens || 0;
       s.calls++;
       s.input_tokens += c.u.input_tokens || 0;
       s.cache_read_input_tokens += c.u.cache_read_input_tokens || 0;
@@ -186,7 +202,7 @@ export function extractTerminalText(entries: TranscriptEntry[]): string | undefi
   const main = entries.filter(e => e.type === 'assistant' && !e.isSidechain && Array.isArray(e.message?.content));
   let lastSpeak = -1;
   main.forEach((e, i) => {
-    if (e.message.content.some((b: any) => b?.type === 'tool_use' && typeof b.name === 'string' && /(^|__)speak$/.test(b.name))) {
+    if (e.message.content.some((b: any) => b?.type === 'tool_use' && typeof b.name === 'string' && /speak$/.test(b.name))) {
       lastSpeak = i;
     }
   });
@@ -200,7 +216,21 @@ export function extractTerminalText(entries: TranscriptEntry[]): string | undefi
   return text || undefined;
 }
 
-export interface Totals {
+/** Leitura dos inputs de speak, sem contar novamente blocos repetidos no transcript. */
+export function spokenTokenEstimate(entries: TranscriptEntry[]): number {
+  const tools = new Map<string, number>();
+  entries.forEach((e, index) => {
+    if (e.type !== 'assistant' || e.isSidechain || e.message?.model === '<synthetic>' || !Array.isArray(e.message?.content)) return;
+    for (const b of e.message?.content || []) {
+      if (b?.type !== 'tool_use' || typeof b.name !== 'string' || !/speak$/.test(b.name) || typeof b.input?.text !== 'string') continue;
+      const key = b.id || JSON.stringify([e.message?.id || index, b.name, b.input.text]);
+      tools.set(key, Math.max(tools.get(key) || 0, estimateTokens(b.input.text)));
+    }
+  });
+  return [...tools.values()].reduce((a, b) => a + b, 0);
+}
+
+export interface Totals extends TurnBreakdown {
   turns: number;
   calls: number;
   input_tokens: number;
@@ -211,10 +241,11 @@ export interface Totals {
 }
 
 function emptyTotals(): Totals {
-  return { turns: 0, calls: 0, input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0, sidechain_output_tokens: 0 };
+  return { userVoiceTokens: 0, spokenTokens: 0, terminalTokens: 0, thinkingTokens: 0, otherOutputTokens: 0, turns: 0, calls: 0, input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0, sidechain_output_tokens: 0 };
 }
 
 function addTotals(t: Totals, r: UsageRecord) {
+  for (const k of ['userVoiceTokens', 'spokenTokens', 'terminalTokens', 'thinkingTokens', 'otherOutputTokens'] as const) t[k] += r[k] || 0;
   t.turns++;
   t.calls += r.calls;
   t.input_tokens += r.input_tokens;
@@ -260,6 +291,7 @@ export interface TrackerMessage {
   role: 'user' | 'assistant';
   text: string;
   timestamp: Date;
+  status?: 'pending' | 'delivered' | 'responded';
 }
 
 export interface StopInput {
@@ -269,6 +301,8 @@ export interface StopInput {
   messages: TrackerMessage[];
   /** Campo `last_assistant_message` do payload do hook Stop (string ou objeto com text/content). */
   lastAssistantMessage?: unknown;
+  fiveHour?: { used_percentage?: number; resets_at?: number };
+  stoppedAt?: number;
 }
 
 /** Extrai texto de `last_assistant_message`, aceitando string ou objeto ({text} / {content: string | blocos}). */
@@ -326,6 +360,7 @@ export interface StopResult {
 export class UsageTracker {
   private offsets = new Map<string, number>();
   private chains = new Map<string, Promise<unknown>>();
+  private countedUsers = new Map<string, Set<string>>();
   private lastStopAt = new Map<string, number>();
   private records: UsageRecord[] = [];
   private loaded = false;
@@ -369,6 +404,7 @@ export class UsageTracker {
 
   /** Processa o Stop: serializado por transcript; nunca lança. */
   handleStop(input: StopInput): Promise<StopResult | null> {
+    input = { ...input, stoppedAt: Date.now(), fiveHour: input.fiveHour ? { ...input.fiveHour } : undefined };
     const key = input.transcriptPath || `session:${input.sessionId}`;
     const prev = this.chains.get(key) || Promise.resolve();
     const next = prev.then(() => this.doStop(input)).catch(() => null);
@@ -377,7 +413,7 @@ export class UsageTracker {
   }
 
   private async doStop(input: StopInput): Promise<StopResult | null> {
-    const now = Date.now();
+    const now = input.stoppedAt!;
     const windowStart = this.lastStopAt.get(input.sessionId) ?? 0;
     this.lastStopAt.set(input.sessionId, now);
     const tp = input.transcriptPath;
@@ -397,18 +433,37 @@ export class UsageTracker {
     const terminalText = normalizeLastAssistantMessage(input.lastAssistantMessage) ?? extractTerminalText(entries);
 
     const inWindow = input.messages.filter(m => m.timestamp.getTime() > windowStart);
-    const users = inWindow.filter(m => m.role === 'user').map(m => m.text);
+    const counted = this.countedUsers.get(input.sessionId) || new Set<string>();
+    const deliveredUsers = input.messages.filter(m => m.role === 'user' && !counted.has(m.id) &&
+      (m.status === 'delivered' || m.status === 'responded' || (!m.status && m.timestamp.getTime() > windowStart)));
+    const users = deliveredUsers.map(m => m.text);
     const spoken = inWindow.filter(m => m.role === 'assistant');
     const lastAssistant = spoken[spoken.length - 1]; // só mensagens faladas neste turno
 
     const result: StopResult = { terminalText, assistantMessageId: lastAssistant?.id };
     if (summary.calls + summary.sidechain_calls > 0) {
+      const userVoiceTokens = users.reduce((n, text) => n + estimateTokens(text), 0);
+      const spokenTokens = spokenTokenEstimate(entries);
+      const terminalTokens = estimateTokens(terminalText || '');
+      this.load();
+      const previous = [...this.records].reverse().find(r => r.sessionId === input.sessionId);
+      const pct = input.fiveHour?.used_percentage ?? null;
+      const reset = input.fiveHour?.resets_at ?? null;
+      const prevPct = previous?.fiveHourPctAtStop;
+      const prevReset = previous?.fiveHourResetsAt;
+      const resetBetween = (prevReset != null && prevReset * 1000 <= now) ||
+        (prevReset != null && reset != null && prevReset !== reset) ||
+        (pct != null && prevPct != null && pct < prevPct);
+      const delta = pct != null && prevPct != null && !resetBetween ? Number((pct - prevPct).toFixed(6)) : null;
       const record: UsageRecord = {
         id: randomUUID(),
         timestamp: new Date(now).toISOString(),
         sessionId: input.sessionId,
         ...(input.cwd ? { cwd: input.cwd } : {}),
         ...summary,
+        userVoiceTokens, spokenTokens, terminalTokens,
+        otherOutputTokens: Math.max(0, summary.output_tokens - spokenTokens - terminalTokens - summary.thinkingTokens),
+        fiveHourPctAtStop: pct, fiveHourPctDelta: delta, fiveHourResetsAt: reset,
         ...(users.length ? { userText: clip(users.join(' | ')) } : {}),
         ...(spoken.length ? { spokenText: clip(spoken.map(m => m.text).join(' | ')) } : {}),
         ...(lastAssistant ? { assistantMessageId: lastAssistant.id } : {}),
@@ -418,6 +473,8 @@ export class UsageTracker {
         fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
         fs.appendFileSync(this.filePath, JSON.stringify(record) + '\n');
       } catch { /* falha de disco não pode afetar o hook */ }
+      deliveredUsers.forEach(m => counted.add(m.id));
+      this.countedUsers.set(input.sessionId, counted);
       this.records.push(record);
       result.record = record;
       for (const l of this.listeners) { try { l(record); } catch { /* ignore */ } }

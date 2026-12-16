@@ -504,7 +504,15 @@
         .usage-table th { text-align: left; color: var(--text-muted); font-weight: 500; padding: 4px 6px; }
         .usage-table td { padding: 5px 6px; border-top: 1px solid var(--border); }
         .usage-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-        .usage-what { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .usage-what { max-width: 170px; overflow-wrap: anywhere; }
+        .usage-prompt { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .usage-breakdown { margin-top: 5px; font-size: 11px; color: var(--text-muted); }
+        .usage-breakdown summary { cursor: pointer; color: var(--accent); }
+        .usage-limit { width: 100%; height: 8px; accent-color: var(--accent); }
+        .usage-body > .usage-card { margin-bottom: 10px; }
+        .playback-status { color: var(--accent); display: inline-flex; align-items: center; gap: 5px; }
+        .replay-btn { border: 1px solid var(--border); border-radius: 6px; color: var(--accent); background: var(--surface-2); cursor: pointer; padding: 2px 6px; font: inherit; }
+        .replay-btn:hover { border-color: var(--accent); }
         .usage-help { margin-top: 18px; padding: 10px 12px; background: var(--accent-soft); border-radius: 8px; color: var(--text-muted); font-size: 12px; line-height: 1.45; }
 
         /* ---------- Modal "Texto do terminal" ---------- */
