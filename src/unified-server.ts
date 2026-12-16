@@ -20,6 +20,7 @@ import { SpeechRecognizer } from './speech-recognition.js';
 import { WaiterRegistry, getWakeMode, mountWaitUtterance, isVoiceInfraToolCall, sessionLabel } from './waiters.js';
 import { StatuslineStore, mountStatusline } from './statusline.js';
 import { UsageTracker, applyStopResult, type MessageUsage, type VoiceCost } from './usage.js';
+import { mountHealth, readVersion } from './health.js';
 import { HookWatchdog } from './hook-activity.js';
 import { CallState, mountCall } from './call-state.js';
 import { buildSessionList, SessionsNotifier, sessionsSignature, previewSignature } from './session-view.js';
@@ -2095,6 +2096,16 @@ app.post('/api/selected-voice', (req: Request, res: Response) => {
   }
   debugLog(`[Voice] Selected voice: ${selectedVoice}, rate: ${voicePreferences.speechRate}, feedbackSoundMode: ${voicePreferences.feedbackSoundMode}`);
   res.json({ success: true, selectedVoice, speechRate: voicePreferences.speechRate, feedbackSoundMode: voicePreferences.feedbackSoundMode });
+});
+
+// Identidade do servidor para a página (porta, versão, uptime)
+mountHealth(app, {
+  version: readVersion(__dirname),
+  port: () => HTTP_PORT,
+  httpsPort: () => HTTPS_PORT,
+  mode: IS_MCP_MANAGED ? 'mcp' : 'standalone',
+  startedAt: Date.now(),
+  sessionCount: () => sessions.size,
 });
 
 // UI Routing

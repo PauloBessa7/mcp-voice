@@ -8,6 +8,7 @@ import path from 'path';
 import fs from 'fs';
 import os from 'os';
 import { toSpokenText } from '../speakable.js';
+import { mountHealth } from '../health.js';
 import { HookWatchdog } from '../hook-activity.js';
 import { CallState, mountCall } from '../call-state.js';
 import { buildSessionList, SessionsNotifier, sessionsSignature, previewSignature } from '../session-view.js';
@@ -215,6 +216,7 @@ export class TestServer {
   private server: http.Server | null = null;
   private voicePreferences: VoicePreferences;
   public port: number = 0;
+  private startedAt = 0;
   public url: string = '';
 
   // Multi-session state
@@ -854,6 +856,10 @@ export class TestServer {
     });
 
     mountAttachments(this.app, this.attachmentStore);
+    mountHealth(this.app, {
+      version: 'test', port: () => this.port, httpsPort: () => null, mode: 'standalone',
+      startedAt: () => this.startedAt, now: () => this.clock(), sessionCount: () => this.sessions.size,
+    });
 
     mountWaitUtterance(this.app, {
       registry: this.waiterRegistry,
@@ -1005,6 +1011,7 @@ export class TestServer {
       this.server = this.app.listen(0, () => {
         const address = this.server!.address() as AddressInfo;
         this.port = address.port;
+        this.startedAt = this.clock();
         this.url = `http://localhost:${this.port}`;
         resolve();
       });
