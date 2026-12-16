@@ -99,6 +99,13 @@ describe('chamada sem waiter (needsWaiter + Stop)', () => {
     await w;
   });
 
+  it('modo background: segundo Stop no turno também aprova (sem cair no bloqueio comum)', async () => {
+    server.wakeMode = 'background';
+    await post('/api/call', { active: true, sessionKey: key });
+    expect((await stop()).decision).toBe('block');
+    expect((await stop()).decision).toBe('approve');
+  });
+
   it('um novo turno (fala entregue) libera novo bloqueio', async () => {
     await post('/api/call', { active: true, sessionKey: key });
     expect((await stop()).decision).toBe('block');

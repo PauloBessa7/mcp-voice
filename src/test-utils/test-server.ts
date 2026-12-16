@@ -920,7 +920,7 @@ export class TestServer {
 
       if (!session.agentId && this.callState.isActive(key)) {
         const d = this.waiterRegistry.decideCallStop(key, session.sessionId, this.waitScript);
-        if (d.decision === 'block') { res.json(d); return; }
+        if (d.decision === 'block' || !this.waiterRegistry.isAlive(key)) { res.json(d); return; }
       }
 
       if (this.wakeMode === 'background' && !session.agentId) {
