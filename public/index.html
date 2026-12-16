@@ -463,7 +463,16 @@
         .session-group { margin-bottom: 4px; }
         .session-empty { padding: 12px; color: var(--text-muted); font-size: 13px; text-align: center; }
 
-        .session-item { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 5px 8px; border-radius: 8px; cursor: pointer; font-size: 13px; color: var(--text); position: relative; }
+        .session-filter { padding: 6px 8px 0; }
+        .session-filter[hidden], .server-info[hidden] { display: none; }
+        .session-filter input { width: 100%; box-sizing: border-box; height: 30px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); color: var(--text); font-size: 12.5px; }
+        .session-filter input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+        .server-info { padding: 6px 12px; font-size: 11px; color: var(--text-muted); border-top: 1px solid var(--border); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .session-sidebar.collapsed .server-info, .session-sidebar.collapsed .session-filter { display: none; }
+        .session-top { display: flex; align-items: baseline; gap: 6px; }
+        .session-top .session-label { flex: 1; min-width: 0; }
+        .session-time { font-size: 11px; color: var(--text-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+        .session-item { display: flex; align-items: center; gap: 10px; height: 48px; min-height: 48px; box-sizing: border-box; padding: 5px 8px; border-radius: 8px; cursor: pointer; font-size: 13px; color: var(--text); position: relative; }
         .session-item:hover { background: var(--surface-2); }
         .session-item.active { background: var(--accent-soft); color: var(--accent); }
         .session-item.sub-agent { min-height: 32px; margin-left: 18px; font-size: 12px; color: var(--text-muted); }
@@ -655,9 +664,13 @@
                     <span class="toggle-slider"></span>
                 </label>
             </div>
+            <div id="sessionFilterWrap" class="session-filter" hidden>
+                <input id="sessionFilter" type="search" placeholder="Filtrar sessões (⌘K)" aria-label="Filtrar sessões" autocomplete="off">
+            </div>
             <div id="sessionList" class="session-list" role="list" aria-label="Sessões">
                 <div class="session-empty">Nenhuma sessão conectada</div>
             </div>
+            <div id="serverInfo" class="server-info" hidden></div>
             <div class="sidebar-footer">
                 <button id="usageBtn" class="icon-btn usage-btn" type="button" aria-expanded="false" aria-controls="usagePanel" data-ring="none" data-level="none">
                     <svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true" focusable="false">

@@ -230,6 +230,17 @@ class MessengerClient {
         setInterval(() => this.loadData(), 2000);
         // Refresh sessions every 3 seconds
         setInterval(() => this.loadSessions(), 3000);
+        setInterval(() => this.renderSessionList(), 30000); // horas relativas
+        this.sessionFilterText = '';
+        this.sessionFilterWrap = document.getElementById('sessionFilterWrap');
+        this.sessionFilterInput = document.getElementById('sessionFilter');
+        this.serverInfoEl = document.getElementById('serverInfo');
+        if (this.sessionFilterInput) {
+            this.sessionFilterInput.addEventListener('input', () => { this.sessionFilterText = this.sessionFilterInput.value; this.renderSessionList(); });
+            this.sessionFilterInput.addEventListener('keydown', (e) => { if (e.key === 'Escape') { this.sessionFilterInput.value = ''; this.sessionFilterText = ''; this.renderSessionList(); this.messageInput.focus(); } });
+        }
+        this.loadHealth();
+        setInterval(() => this.loadHealth(), 60000);
     }
 
     debugLog(...args) {
@@ -609,10 +620,38 @@ testTTSBtn: 'Testar voz', stopSpeechBtn: 'Interromper a fala (Esc)', usageBtn: '
         if (this.stopSpeechBtn) this.stopSpeechBtn.addEventListener('click', () => this.stopSpeech());
     }
 
+    // Rodapé: "Servidor :5111 · há 3 h" a partir de /api/health (porta real = location.port)
+    async loadHealth() {
+        if (!this.serverInfoEl || typeof fetch !== 'function') return;
+        let health = null;
+        try {
+            const r = await fetch(`${this.baseUrl || ''}/api/health`);
+            if (r.ok) health = await r.json();
+        } catch (e) { /* servidor antigo: mostra só a porta */ }
+        this.health = health;
+        this.renderServerInfo();
+    }
+
+    renderServerInfo() {
+        if (!this.serverInfoEl || !window.SessionUtils) return;
+        const loc = (typeof location !== 'undefined' && location.port) || '';
+        const info = window.SessionUtils.serverInfo(this.health, loc);
+        this.serverInfoEl.hidden = false;
+        this.serverInfoEl.textContent = info.text;
+        this.serverInfoEl.title = info.title;
+    }
+
     runShortcut(action) {
         if (action === 'toggle-mic') this.toggleMute();
         else if (action === 'stop-speech') this.stopSpeech();
-        else if (action === 'focus-input') { this.messageInput.focus(); }
+        else if (action === 'focus-input') {
+            // com a sidebar aberta e filtro visível, ⌘K foca o filtro (a menos que já se esteja digitando a mensagem)
+            const sb = this.sessionSidebar || document.getElementById('sessionSidebar');
+            const open = sb && (this.isNarrow ? sb.classList.contains('overlay-open') : !sb.classList.contains('collapsed'));
+            const typing = document.activeElement === this.messageInput;
+            if (open && !typing && this.sessionFilterWrap && !this.sessionFilterWrap.hidden && this.sessionFilterInput) this.sessionFilterInput.focus();
+            else this.messageInput.focus();
+        }
         else if (action === 'toggle-sidebar') this.toggleSidebar();
         else if (action === 'toggle-usage') { if (this.usagePanel) this.usagePanel.toggle(); }
         else if (action === 'prev-session' || action === 'next-session') {
@@ -854,9 +893,13 @@ testTTSBtn: 'Testar voz', stopSpeechBtn: 'Interromper a fala (Esc)', usageBtn: '
         }
 
         const hasRealSessions = this.sessions.some(s => s.sessionId !== 'default');
-        const visible = hasRealSessions
+        const base = hasRealSessions
             ? this.sessions.filter(s => s.sessionId !== 'default' || s.isActive || (s.messageCount || 0) > 0 || s.utteranceCount > 0)
             : this.sessions;
+        // filtro por nome/prévia, só com muitas sessões
+        const showFilter = base.length >= U.FILTER_MIN_SESSIONS;
+        if (this.sessionFilterWrap) this.sessionFilterWrap.hidden = !showFilter;
+        const visible = showFilter ? U.filterSessions(base, this.sessionFilterText, s => this.sessionDisplayLabel(s)) : base;
 
         const selected = this.sessions.find(s => s.key === this.selectedSessionKey);
         if (selected && selected.agentId) this.expandedGroups.add(selected.sessionId);
@@ -867,15 +910,19 @@ testTTSBtn: 'Testar voz', stopSpeechBtn: 'Interromper a fala (Esc)', usageBtn: '
             const label = this.sessionDisplayLabel(session);
             const pending = Math.max(this.unreadCounts[session.key] || 0, session.pendingCount || 0);
             const dot = U.dotState(session);
-            const sub = U.relativeTime(session.lastActivity || session.lastHookAt);
+            const preview = U.previewLine(session);
+            const when = session.lastMessageAt || session.lastActivity || session.lastHookAt;
+            const time = U.shortTime(when);
+            const sub = preview || (dot === 'alive' ? 'ouvindo' : '');
             const classes = ['session-item'];
             if (isActive) classes.push('active');
             if (isSub) classes.push('sub-agent');
             const dotTip = U.DOT_TITLES[dot];
-            let html = `<div class="${classes.join(' ')}" role="listitem" tabindex="0" data-session-key="${this.escapeHtml(session.key).replace(/"/g, '&quot;')}" title="${this.escapeHtml(label)} — ${dotTip}"${isActive ? ' aria-current="true"' : ''}>`;
+            let html = `<div class="${classes.join(' ')}" role="listitem" tabindex="0" data-session-key="${this.escapeHtml(session.key).replace(/"/g, '&quot;')}" title="${this.escapeHtml(label)} — ${dotTip}${preview ? '\n' + this.escapeHtml(preview) : ''}"${isActive ? ' aria-current="true"' : ''}>`;
             html += `<span class="session-avatar" aria-hidden="true">${this.escapeHtml(U.avatarText(label))}<span class="waiter-dot ${dot}" title="${dotTip}"></span></span>`;
-            html += `<span class="session-text"><span class="session-label">${this.escapeHtml(label)}</span>`;
-            html += `<span class="session-sub">${this.escapeHtml(sub || (dot === 'alive' ? 'ouvindo' : ''))}</span></span>`;
+            html += `<span class="session-text"><span class="session-top"><span class="session-label">${this.escapeHtml(label)}</span>`;
+            html += `<span class="session-time">${this.escapeHtml(time)}</span></span>`;
+            html += `<span class="session-sub">${this.escapeHtml(sub)}</span></span>`;
             if (session.inCall) html += `<span class="session-call" title="Em chamada" aria-label="Em chamada">${window.Icons ? window.Icons.icon('phone', 14) : ''}</span>`;
             if (subCount) {
                 const open = this.expandedGroups.has(session.sessionId);

@@ -69,6 +69,42 @@
         if (s.waiterAlive) return 'alive';
         return s.serverRunning ? 'running' : 'idle';
     }
+    // Hora relativa curta da lista: "agora", "5 min", "2 h", "3 d".
+    function shortTime(when, now) {
+        const r = relativeTime(when, now);
+        return r.replace(/^há /, '');
+    }
+
+    // Prévia de 1 linha da última mensagem; "Você: " quando for do usuário. '' se não houver.
+    function previewLine(s) {
+        if (!s || !s.lastMessagePreview) return '';
+        const t = String(s.lastMessagePreview).replace(/\s+/g, ' ').trim();
+        return s.lastMessageRole === 'user' ? 'Você: ' + t : t;
+    }
+
+    // Filtro por nome ou prévia (sem acento/maiúscula). labelFn dá o nome exibido.
+    function norm(x) { return String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase(); }
+    function filterSessions(list, query, labelFn) {
+        const q = norm(query).trim();
+        if (!q) return list;
+        return list.filter(function (s) {
+            return norm(labelFn ? labelFn(s) : s.label).indexOf(q) !== -1 || norm(s.lastMessagePreview).indexOf(q) !== -1;
+        });
+    }
+    const FILTER_MIN_SESSIONS = 7;
+
+    // "Servidor :5111 · há 3 h" e o tooltip completo, a partir de /api/health.
+    function serverInfo(health, locPort, now) {
+        const port = locPort || (health && health.port) || '';
+        const head = 'Servidor' + (port ? ' :' + port : '');
+        if (!health) return { text: head, title: head };
+        const up = health.startedAt ? relativeTime(health.startedAt, now) : '';
+        const parts = ['Porta HTTP ' + health.port];
+        if (health.httpsPort) parts.push('HTTPS ' + health.httpsPort);
+        parts.push('versão ' + health.version, 'PID ' + health.pid);
+        return { text: up ? head + ' · ' + up : head, title: parts.join(' · ') };
+    }
+
     // Chamada sem waiter: o Claude não está ouvindo. Prefere o needsWaiter do servidor (R2-T2).
     function needsWaiter(s, localInCall) {
         if (!s) return false;
@@ -106,6 +142,6 @@
     }
 
     root.resolveSelectedSession = resolveSelectedSession;
-    root.SessionUtils = { needsWaiter: needsWaiter, dotState: dotState, DOT_TITLES: DOT_TITLES, avatarText: avatarText, isServerRunning: isServerRunning, relativeTime: relativeTime, sessionInitial: sessionInitial, groupSessions: groupSessions, nextFocusIndex: nextFocusIndex };
+    root.SessionUtils = { shortTime: shortTime, previewLine: previewLine, filterSessions: filterSessions, FILTER_MIN_SESSIONS: FILTER_MIN_SESSIONS, serverInfo: serverInfo, needsWaiter: needsWaiter, dotState: dotState, DOT_TITLES: DOT_TITLES, avatarText: avatarText, isServerRunning: isServerRunning, relativeTime: relativeTime, sessionInitial: sessionInitial, groupSessions: groupSessions, nextFocusIndex: nextFocusIndex };
     if (typeof module !== 'undefined' && module.exports) module.exports = { resolveSelectedSession, ...root.SessionUtils };
 })(typeof window !== 'undefined' ? window : globalThis);
