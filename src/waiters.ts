@@ -24,8 +24,21 @@ interface WaiterInfo { inflight: number; lastSeen: number }
 export class WaiterRegistry {
   private waiters = new Map<string, WaiterInfo>();
   private wakeBlocks = new Map<string, { count: number; at: number }>();
+  private emitted = new Map<string, boolean>();
+  private listener: ((key: string, alive: boolean) => void) | null = null;
 
   constructor(private graceMs: number = WAITER_GRACE_MS) {}
+
+  /** Chamado quando o "vivo/morto" de uma sessão muda (inclui a expiração da janela de graça). */
+  onChange(cb: (key: string, alive: boolean) => void): void { this.listener = cb; }
+
+  private emit(key: string, now = Date.now()): void {
+    if (!this.listener) return;
+    const alive = this.isAlive(key, now);
+    if (this.emitted.get(key) === alive) return;
+    this.emitted.set(key, alive);
+    try { this.listener(key, alive); } catch { /* ignora erro do ouvinte */ }
+  }
 
   /** Um poll começou para a sessão. */
   begin(key: string, now = Date.now()): void {
@@ -34,6 +47,7 @@ export class WaiterRegistry {
     w.lastSeen = now;
     this.waiters.set(key, w);
     this.wakeBlocks.delete(key); // há waiter: zera tentativas de instrução
+    this.emit(key, now);
   }
 
   /**
@@ -46,6 +60,12 @@ export class WaiterRegistry {
     w.inflight = Math.max(0, w.inflight - 1);
     w.lastSeen = now;
     if (delivered && w.inflight === 0) this.waiters.delete(key);
+    this.emit(key, now);
+    if (this.listener && this.isAlive(key, now)) {
+      // ainda na janela de graça: reavalia quando ela acabar
+      const t = setTimeout(() => this.emit(key), this.graceMs + 50);
+      t.unref?.();
+    }
   }
 
   /** Vivo: há poll em andamento ou um terminou há menos de `graceMs` (o script refaz o poll). */
@@ -106,6 +126,15 @@ export function isVoiceInfraToolCall(body: unknown): boolean {
     return tool === 'Read' && outputFile.test(fp);
   }
   return false;
+}
+
+/** Nome do projeto (basename do cwd) ou, sem cwd, os 8 primeiros caracteres do id da sessão. */
+export function sessionLabel(cwd: string | null | undefined, sessionId: string): string {
+  if (cwd) {
+    const base = cwd.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
+    if (base) return base;
+  }
+  return sessionId.slice(0, 8);
 }
 
 /** Resolve a chave composta a partir do parâmetro `session` (session_id puro ou chave composta JSON). */

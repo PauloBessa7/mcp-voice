@@ -17,7 +17,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { debugLog } from './debug.js';
 import { buildAllowedOrigins, originGuard, corsOriginCheck, isWebSocketOriginAllowed } from './origin-guard.js';
 import { SpeechRecognizer } from './speech-recognition.js';
-import { WaiterRegistry, getWakeMode, mountWaitUtterance, isVoiceInfraToolCall } from './waiters.js';
+import { WaiterRegistry, getWakeMode, mountWaitUtterance, isVoiceInfraToolCall, sessionLabel } from './waiters.js';
 import { StatuslineStore, mountStatusline } from './statusline.js';
 import { UsageTracker, applyStopResult, type MessageUsage, type VoiceCost } from './usage.js';
 import { toSpokenText } from './speakable.js';
@@ -551,6 +551,7 @@ interface SessionState {
   lastToolUseTimestamp: Date | null;
   lastSpeakTimestamp: Date | null;
   lastActivity: Date;
+  cwd: string | null;
 }
 
 const sessions = new Map<string, SessionState>();
@@ -573,6 +574,7 @@ function getOrCreateSession(key: string, sessionId?: string, agentId?: string | 
       lastToolUseTimestamp: null,
       lastSpeakTimestamp: null,
       lastActivity: new Date(),
+      cwd: null,
     };
     sessions.set(key, session);
     debugLog(`[Session] Created: key=${key} session=${sessionId || 'default'} agent=${agentId || 'main'} type=${agentType || 'none'}`);
@@ -817,6 +819,7 @@ attachmentStore.startSweeper();
 
 // Waiters em segundo plano (bin/wait-voice.sh): acordam o Claude ocioso quando o usuário fala
 const waiterRegistry = new WaiterRegistry();
+waiterRegistry.onChange((key, alive) => broadcastSseEvent({ type: 'waiter-status', sessionKey: key, alive }));
 const WAIT_VOICE_SCRIPT = path.join(__dirname, '..', 'bin', 'wait-voice.sh');
 mountWaitUtterance(app, {
   registry: waiterRegistry,
@@ -1124,6 +1127,7 @@ function parseHookRequest(req: Request): { key: string; sessionId: string; agent
   const agentType = req.body?.agent_type || null;
   const key = compositeKey(sessionId, agentId);
   const session = getOrCreateSession(key, sessionId, agentId, agentType);
+  if (typeof req.body?.cwd === 'string' && req.body.cwd) session.cwd = req.body.cwd;
   return { key, sessionId, agentId, session };
 }
 
@@ -1886,6 +1890,8 @@ app.get('/api/sessions', (_req: Request, res: Response) => {
     utteranceCount: s.queue.utterances.length,
     messageCount: s.queue.messages.length,
     pendingCount: s.queue.utterances.filter(u => u.status === 'pending').length,
+    label: sessionLabel(s.cwd, s.sessionId),
+    waiterAlive: waiterRegistry.isAlive(s.key),
   }));
 
   res.json({

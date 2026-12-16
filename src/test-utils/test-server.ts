@@ -9,7 +9,7 @@ import fs from 'fs';
 import os from 'os';
 import { toSpokenText } from '../speakable.js';
 import { AttachmentStore, mountAttachments, formatUtteranceBody, type AttachmentInfo } from '../attachments.js';
-import { WaiterRegistry, mountWaitUtterance, isVoiceInfraToolCall, type WakeMode } from '../waiters.js';
+import { WaiterRegistry, mountWaitUtterance, isVoiceInfraToolCall, sessionLabel, type WakeMode } from '../waiters.js';
 import { StatuslineStore, mountStatusline } from '../statusline.js';
 import { UsageTracker, applyStopResult, type MessageUsage, type VoiceCost } from '../usage.js';
 
@@ -228,10 +228,12 @@ export class TestServer {
   public usageTracker = new UsageTracker(process.env.MCP_VOICE_HOOKS_USAGE_FILE);
   public lastStopTracking: Promise<unknown> = Promise.resolve();
   public waiterRegistry = new WaiterRegistry();
+  public sessionCwds = new Map<string, string>();
   public wakeMode: WakeMode = 'hold'; // os testes antigos assumem "hold"; o servidor real usa "background" por padrão
   public waitScript = '/fake/bin/wait-voice.sh';
 
   constructor() {
+    this.waiterRegistry.onChange((key, alive) => this.sseEvents.push({ type: 'waiter-status', sessionKey: key, alive }));
     this.app = express();
     this.voicePreferences = {
       voiceActive: false,
@@ -254,6 +256,7 @@ export class TestServer {
     const agentId = body?.agent_id || null;
     const agentType = body?.agent_type || null;
     const key = compositeKey(sessionId, agentId);
+    if (typeof body?.cwd === 'string' && body.cwd) this.sessionCwds.set(key, body.cwd);
     return { key, sessionId, agentId, agentType };
   }
 
@@ -791,6 +794,8 @@ export class TestServer {
         utteranceCount: s.queue.utterances.length,
         messageCount: s.queue.messages.length,
         pendingCount: s.queue.utterances.filter(u => u.status === 'pending').length,
+        label: sessionLabel(this.sessionCwds.get(s.key), s.sessionId),
+        waiterAlive: this.waiterRegistry.isAlive(s.key),
       }));
 
       res.json({
