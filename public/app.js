@@ -108,6 +108,21 @@ class MessengerClient {
         // Recognition mode
         this.recognitionModeSelect = document.getElementById('recognitionModeSelect');
 
+        // Barra superior / estado
+        this.statusPill = document.getElementById('statusPill');
+        this.statusPillText = document.getElementById('statusPillText');
+        this.stopSpeechBtn = document.getElementById('stopSpeechBtn');
+        this.headerWaiterDot = document.getElementById('headerWaiterDot');
+        this.currentSessionLabel = document.getElementById('currentSessionLabel');
+        this.themeBtn = document.getElementById('themeBtn');
+        this.attachBtn = document.getElementById('attachBtn');
+        this.attachInput = document.getElementById('attachInput');
+        this.toastsEl = document.getElementById('toasts');
+        this.baseTitle = document.title;
+        this.unseenCount = 0;
+        this.conversationReady = false; // só avisa em segundo plano depois da primeira carga
+        this.messageTexts = new Map();  // messageId -> Markdown original (para copiar)
+
         // Settings
         this.settingsToggleHeader = document.getElementById('settingsToggleHeader');
         this.settingsContent = document.getElementById('settingsContent');
@@ -166,8 +181,24 @@ class MessengerClient {
         this.usagePanel = window.UsagePanel
             ? new window.UsagePanel(this.baseUrl, () => this.selectedSessionKey || this.activeSessionKey)
             : null;
+        if (this.usagePanel) {
+            this.usagePanel.onAlert = (threshold, pct) => this.toast(
+                `Limite de 5h em ${threshold}% (usado: ${Number(pct).toLocaleString('pt-BR', { maximumFractionDigits: 1 })}%)`,
+                threshold >= 95 ? 'danger' : 'warn');
+        }
+
+        // Anexos
+        const tray = document.getElementById('attachTray');
+        this.attachTray = window.Attachments && tray
+            ? new window.Attachments.AttachmentTray(tray, { baseUrl: this.baseUrl, onError: (m) => this.toast(m, 'danger') })
+            : null;
 
         // Initialize
+        this.hydrateIcons();
+        this.initializeTheme();
+        this.initializeShortcuts();
+        this.initializeAttachments();
+        this.initializeBackgroundNotice();
         this.initializeSpeechRecognition();
         this.initializeTTSEvents();
         this.initializeSessionSidebar();
@@ -212,8 +243,13 @@ class MessengerClient {
                     this.stopReplyPlayback();
                 } else if (data.type === 'waitStatus') {
                     this.handleWaitStatus(data.isWaiting);
+                } else if (data.type === 'waiter-status') {
+                    this.handleWaiterStatus(data);
                 } else if (data.type === 'usage-update' || data.type === 'statusline-update') {
-                    if (this.usagePanel) this.usagePanel.refresh();
+                    if (this.usagePanel) {
+                        this.usagePanel.refresh();
+                        if (data.type === 'statusline-update') this.usagePanel.refreshLimit();
+                    }
                 } else if (data.type === 'terminal-text') {
                     this.loadData(); // traz terminalText/uso da mensagem sem esperar o polling
                 } else if (data.type === 'session-reset') {
@@ -235,50 +271,246 @@ class MessengerClient {
     }
 
     handleWaitStatus(isWaiting) {
-        // Fallback handler for waitStatus SSE events.
-        // voice-state SSE events are now the primary driver for UI state.
-        const waitingIndicator = document.getElementById('waitingIndicator');
-        if (waitingIndicator) {
-            const wasAtBottom = this.isUserNearBottom();
-            waitingIndicator.style.display = isWaiting ? 'block' : 'none';
-            if (isWaiting && wasAtBottom) {
-                this.scrollToBottom();
-            }
-        }
+        // Fallback para eventos waitStatus; voice-state é a fonte principal da pílula.
+        if (isWaiting && this.currentVoiceState === 'inactive') this.renderPill('listening');
+        else if (!isWaiting && this.currentVoiceState === 'inactive') this.renderPill('inactive');
     }
 
     updateVoiceStateUI(state) {
         if (this.micBtn) this.micBtn.dataset.voiceState = state;
-        const waitingIndicator = document.getElementById('waitingIndicator');
-        if (!waitingIndicator) return;
+        this.renderPill(state);
+    }
 
-        const wasAtBottom = this.isUserNearBottom();
-
-        if (state === 'listening') {
-            waitingIndicator.textContent = 'Claude está aguardando...';
-            waitingIndicator.style.display = 'block';
-        } else if (state === 'processing') {
-            waitingIndicator.textContent = 'Claude está processando...';
-            waitingIndicator.style.display = 'block';
-        } else if (state === 'speaking') {
-            waitingIndicator.textContent = 'Claude está falando...';
-            waitingIndicator.style.display = 'block';
-        } else if (state === 'stopped') {
-            waitingIndicator.textContent = 'Turno do Claude encerrado';
-            waitingIndicator.style.display = 'block';
-        } else {
-            waitingIndicator.style.display = 'none';
+    // Pílula flutuante: nunca ocupa espaço no fluxo; só opacidade muda.
+    renderPill(state) {
+        const pill = this.statusPill;
+        if (!pill) return;
+        const labels = { listening: 'ouvindo', processing: 'pensando', speaking: 'falando', stopped: 'turno encerrado' };
+        state = state || this.currentVoiceState;
+        const visible = !!labels[state];
+        if (visible) {
+            pill.dataset.state = state;
+            if (this.statusPillText) this.statusPillText.textContent = labels[state];
         }
+        pill.classList.toggle('visible', visible);
+        const canStop = state === 'speaking' || this.isSpeaking();
+        pill.classList.toggle('can-stop', canStop);
+        if (this.stopSpeechBtn) this.stopSpeechBtn.disabled = !canStop;
+    }
 
-        if (state !== 'inactive' && wasAtBottom) {
-            this.scrollToBottom();
+    isSpeaking() {
+        return !!(this.audioPlayer && this.audioPlayer.isPlaying()) || !!this.currentPlayback ||
+            !!(this.incomingAudio && !this.incomingAudio.isSfx && !this.incomingAudio.skip);
+    }
+
+    // Para a fala já: áudio local + fila da TTS no servidor. A mensagem continua visível ("interrompida").
+    stopSpeech() {
+        this.stopReplyPlayback();
+        this.clearServerTtsQueue();
+        this.renderPill();
+    }
+
+    clearServerTtsQueue() {
+        if (typeof fetch !== 'function') return;
+        fetch(`${this.baseUrl}/api/tts-queue`, { method: 'DELETE' }).catch(() => {});
+    }
+
+    // ---------- Ícones, tooltips, tema, toasts ----------
+    tip(el, text) {
+        el.title = text;
+        el.setAttribute('aria-label', text);
+        el.dataset.tip = text;
+    }
+
+    hydrateIcons() {
+        const Icons = window.Icons;
+        const defaults = {
+            sidebarOpenBtn: 'Sessões (⌘[ e ⌘])', settingsToggleHeader: 'Configurações', themeBtn: 'Alternar tema claro/escuro',
+            micBtn: 'Microfone (⌘⇧M)', testTTSBtn: 'Testar voz', stopSpeechBtn: 'Parar a fala (Esc)', usageBtn: 'Consumo (⌘.)',
+            attachBtn: 'Anexar arquivo (ou cole / arraste)',
+        };
+        document.querySelectorAll('[data-icon]').forEach((el) => {
+            const name = el.dataset.icon;
+            const size = Number(el.dataset.size) || 18;
+            if (Icons) {
+                if (name === 'copyboth') {
+                    el.innerHTML = Icons.icon('copy', size, 'class="ic-copy"') + Icons.icon('check', size, 'class="ic-check"');
+                } else if (el.tagName === 'SPAN') {
+                    el.innerHTML = Icons.icon(name, size);
+                } else {
+                    el.insertAdjacentHTML('afterbegin', Icons.icon(name, size));
+                }
+            }
+        });
+        document.querySelectorAll('[data-tip-text]').forEach((el) => this.tip(el, el.dataset.tipText));
+        Object.keys(defaults).forEach((id) => {
+            const el = document.getElementById(id);
+            if (el && !el.dataset.tip) this.tip(el, defaults[id]);
+        });
+        if (this.messageInput) this.messageInput.title = 'Mensagem (⌘K para focar)';
+    }
+
+    initializeTheme() {
+        if (!this.themeBtn) return;
+        this.themeBtn.addEventListener('click', () => {
+            const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+            document.documentElement.dataset.theme = next;
+            localStorage.setItem('theme', next);
+        });
+    }
+
+    toast(message, kind) {
+        if (!this.toastsEl) return;
+        const t = document.createElement('div');
+        t.className = 'toast' + (kind ? ' ' + kind : '');
+        t.textContent = message;
+        this.toastsEl.appendChild(t);
+        requestAnimationFrame(() => t.classList.add('show'));
+        setTimeout(() => {
+            t.classList.remove('show');
+            setTimeout(() => t.remove(), 250);
+        }, 3800);
+    }
+
+    // ---------- Atalhos globais (M1) ----------
+    initializeShortcuts() {
+        document.addEventListener('keydown', (e) => {
+            if (!window.Shortcuts) return;
+            const action = window.Shortcuts.resolveShortcut(e, { speaking: this.isSpeaking() });
+            if (!action) return;
+            if (this.terminalModal && !this.terminalModal.hidden && action !== 'stop-speech') return;
+            e.preventDefault();
+            this.runShortcut(action);
+        });
+        if (this.stopSpeechBtn) this.stopSpeechBtn.addEventListener('click', () => this.stopSpeech());
+    }
+
+    runShortcut(action) {
+        if (action === 'toggle-mic') this.toggleVoiceDictation();
+        else if (action === 'stop-speech') this.stopSpeech();
+        else if (action === 'focus-input') { this.messageInput.focus(); }
+        else if (action === 'toggle-usage') { if (this.usagePanel) this.usagePanel.toggle(); }
+        else if (action === 'prev-session' || action === 'next-session') {
+            const keys = this.visibleMainSessions().map(s => s.key);
+            const next = window.Shortcuts.adjacentSession(keys, this.selectedSessionKey, action === 'next-session' ? 1 : -1);
+            if (next && next !== this.selectedSessionKey) this.switchActiveSession(next);
         }
+    }
+
+    visibleMainSessions() {
+        const hasReal = this.sessions.some(s => s.sessionId !== 'default');
+        return this.sessions.filter(s => !s.agentId && (!hasReal || s.sessionId !== 'default' || s.isActive || (s.messageCount || 0) > 0 || s.utteranceCount > 0));
+    }
+
+    // ---------- Anexos (Cmd+V / arrastar) ----------
+    initializeAttachments() {
+        const A = window.Attachments;
+        if (!A || !this.attachTray) return;
+        document.addEventListener('paste', (e) => {
+            const files = A.filesFrom(e.clipboardData);
+            if (!files.length) return; // texto normal: segue o fluxo padrão
+            e.preventDefault();
+            this.attachTray.addFiles(files);
+        });
+        const overlay = document.getElementById('dropOverlay');
+        let depth = 0;
+        const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
+        window.addEventListener('dragenter', (e) => { if (!hasFiles(e)) return; e.preventDefault(); depth++; overlay.classList.add('show'); });
+        window.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
+        window.addEventListener('dragleave', (e) => { if (!hasFiles(e)) return; depth = Math.max(0, depth - 1); if (!depth) overlay.classList.remove('show'); });
+        window.addEventListener('drop', (e) => {
+            if (!hasFiles(e)) return;
+            e.preventDefault();
+            depth = 0;
+            overlay.classList.remove('show');
+            this.attachTray.addFiles(A.filesFrom(e.dataTransfer));
+        });
+        if (this.attachBtn && this.attachInput) {
+            this.attachBtn.addEventListener('click', () => this.attachInput.click());
+            this.attachInput.addEventListener('change', () => {
+                this.attachTray.addFiles(Array.from(this.attachInput.files));
+                this.attachInput.value = '';
+            });
+        }
+        // Pré-visualização ampliada
+        const lightbox = document.getElementById('lightbox');
+        const close = () => { lightbox.hidden = true; };
+        document.getElementById('lightboxClose').addEventListener('click', close);
+        lightbox.addEventListener('mousedown', (e) => { if (e.target === lightbox) close(); });
+        document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !lightbox.hidden) close(); });
+        this.conversationMessages.addEventListener('click', (e) => {
+            const img = e.target.closest('.bubble-attachments img');
+            if (!img) return;
+            document.getElementById('lightboxImg').src = img.dataset.full || img.src;
+            lightbox.hidden = false;
+        });
+    }
+
+    // ---------- Aviso de resposta em segundo plano (M5) ----------
+    initializeBackgroundNotice() {
+        document.addEventListener('visibilitychange', () => { if (!document.hidden) this.clearArrival(); });
+        window.addEventListener('focus', () => this.clearArrival());
+    }
+
+    notifyArrival() {
+        if (!document.hidden || !this.conversationReady) return;
+        this.unseenCount++;
+        document.title = `(${this.unseenCount}) Voz`;
+        this.setFaviconDot(true);
+        const mode = this.feedbackSoundModeSelect ? this.feedbackSoundModeSelect.value : 'continuous';
+        if (mode !== 'off') this.playBeep();
+    }
+
+    clearArrival() {
+        if (!this.unseenCount && document.title === this.baseTitle) return;
+        this.unseenCount = 0;
+        document.title = this.baseTitle;
+        this.setFaviconDot(false);
+    }
+
+    setFaviconDot(on) {
+        const link = document.getElementById('favicon');
+        if (!link) return;
+        if (!this._favBase) this._favBase = link.href;
+        link.href = on
+            ? "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234f46e5'/%3E%3Crect x='13' y='6' width='6' height='13' rx='3' fill='white'/%3E%3Cpath d='M9 15a7 7 0 0 0 14 0M16 22v4' stroke='white' stroke-width='2' fill='none' stroke-linecap='round'/%3E%3Ccircle cx='25' cy='7' r='6' fill='%23ef4444' stroke='white' stroke-width='2'/%3E%3C/svg%3E"
+            : this._favBase;
+    }
+
+    playBeep() {
+        try {
+            const Ctx = window.AudioContext || window.webkitAudioContext;
+            if (!Ctx) return;
+            const ctx = this._beepCtx || (this._beepCtx = new Ctx());
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.frequency.value = 880;
+            gain.gain.setValueAtTime(0.08, ctx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.18);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start();
+            osc.stop(ctx.currentTime + 0.2);
+        } catch (e) { /* som é opcional */ }
+    }
+
+    handleWaiterStatus(data) {
+        const session = this.sessions.find(x => x.key === data.sessionKey);
+        if (!session) return;
+        session.waiterAlive = !!data.alive;
+        this.renderSessionList();
     }
 
     initializeSessionSidebar() {
         if (this.sidebarOpenBtn) {
-            this.sidebarOpenBtn.addEventListener('click', () => this.toggleSidebar(true));
+            this.sidebarOpenBtn.addEventListener('click', () => this.toggleSidebar());
         }
+        // Clicar fora da lista (que sobrepõe a conversa) fecha
+        document.addEventListener('mousedown', (e) => {
+            if (!this.sessionSidebar || this.sessionSidebar.classList.contains('collapsed')) return;
+            if (this.sessionSidebar.contains(e.target) || (this.sidebarOpenBtn && this.sidebarOpenBtn.contains(e.target))) return;
+            this.toggleSidebar(false);
+        });
         if (this.sidebarCloseBtn) {
             this.sidebarCloseBtn.addEventListener('click', () => this.toggleSidebar(false));
         }
@@ -291,6 +523,7 @@ class MessengerClient {
                 if (key && key !== this.selectedSessionKey) {
                     this.switchActiveSession(key);
                 }
+                this.toggleSidebar(false);
             });
         }
         // Background enforcement toggle
@@ -314,15 +547,10 @@ class MessengerClient {
     }
 
     toggleSidebar(open) {
-        if (this.sessionSidebar) {
-            if (open) {
-                this.sessionSidebar.classList.remove('collapsed');
-                if (this.sidebarOpenBtn) this.sidebarOpenBtn.classList.add('hidden');
-            } else {
-                this.sessionSidebar.classList.add('collapsed');
-                if (this.sidebarOpenBtn) this.sidebarOpenBtn.classList.remove('hidden');
-            }
-        }
+        if (!this.sessionSidebar) return;
+        const willOpen = open === undefined ? this.sessionSidebar.classList.contains('collapsed') : open;
+        this.sessionSidebar.classList.toggle('collapsed', !willOpen);
+        if (this.sidebarOpenBtn) this.sidebarOpenBtn.setAttribute('aria-expanded', String(willOpen));
     }
 
     async loadSessions() {
@@ -399,19 +627,21 @@ class MessengerClient {
             for (const session of members) {
                 const isActive = session.key === this.selectedSessionKey;
                 const isSubAgent = !!session.agentId;
-                const label = isSubAgent
-                    ? (session.agentType || session.agentId || 'sub-agent')
-                    : this.formatSessionLabel(sessionId);
-                const unread = this.unreadCounts[session.key] || 0;
+                const label = this.sessionDisplayLabel(session);
+                const unread = Math.max(this.unreadCounts[session.key] || 0, session.pendingCount || 0);
 
                 const classes = ['session-item'];
                 if (isActive) classes.push('active');
                 if (isSubAgent) classes.push('sub-agent');
 
                 html += `<div class="${classes.join(' ')}" data-session-key='${session.key.replace(/'/g, "&#39;")}' title="${this.escapeHtml(session.key)}">`;
+                if (!isSubAgent) {
+                    const alive = !!session.waiterAlive;
+                    html += `<span class="waiter-dot${alive ? ' alive' : ''}" title="${alive ? 'Claude ouvindo' : 'sem waiter — fale para tentar acordar'}"></span>`;
+                }
                 html += `<span class="session-label">${this.escapeHtml(label)}</span>`;
-                if (unread > 0 && !isActive) {
-                    html += `<span class="session-badge">${unread}</span>`;
+                if (unread > 0) {
+                    html += `<span class="session-badge" title="pendentes">${unread}</span>`;
                 }
                 html += '</div>';
             }
@@ -419,6 +649,25 @@ class MessengerClient {
         }
 
         this.sessionList.innerHTML = html;
+        this.renderHeaderSession();
+    }
+
+    sessionDisplayLabel(session) {
+        if (session.agentId) return session.agentType || session.agentId || 'sub-agent';
+        return session.label || this.formatSessionLabel(session.sessionId);
+    }
+
+    // Nome da sessão selecionada + ponto "Claude ouvindo" no cabeçalho
+    renderHeaderSession() {
+        if (!this.currentSessionLabel) return;
+        const session = this.sessions.find(x => x.key === this.selectedSessionKey);
+        const label = session ? this.sessionDisplayLabel(session) : 'Sessões';
+        this.currentSessionLabel.textContent = label;
+        const alive = !!(session && session.waiterAlive);
+        if (this.headerWaiterDot) this.headerWaiterDot.classList.toggle('alive', alive);
+        if (this.sidebarOpenBtn) {
+            this.tip(this.sidebarOpenBtn, `${label} — ${alive ? 'Claude ouvindo' : 'sem waiter — fale para tentar acordar'} (⌘[ e ⌘])`);
+        }
     }
 
     formatSessionLabel(sessionId) {
@@ -440,6 +689,7 @@ class MessengerClient {
     switchActiveSession(key) {
         this.stopReplyPlayback();
         this.selectedSessionKey = key;
+        this.conversationReady = false;
         // Notify server-side speech recognition which session to target
         if (this.audioWs && this.audioWs.readyState === WebSocket.OPEN) {
             this.audioWs.send(JSON.stringify({ type: 'select-session', sessionKey: key }));
@@ -451,7 +701,7 @@ class MessengerClient {
         // Reload conversation for selected session
         this.loadData();
         this.renderSessionList();
-        if (this.usagePanel) this.usagePanel.refresh();
+        if (this.usagePanel) { this.usagePanel.refresh(); this.usagePanel.refreshLimit(); }
     }
 
     loadPreferences() {
@@ -505,9 +755,7 @@ class MessengerClient {
             const serverOption = this.recognitionModeSelect.querySelector('option[value="server"]');
             if (serverOption) {
                 serverOption.disabled = !this.serverRecognitionAvailable;
-                serverOption.textContent = this.serverRecognitionAvailable
-                    ? 'Server Recognition'
-                    : 'Server Recognition (unavailable)';
+                serverOption.textContent = this.serverRecognitionAvailable ? 'Servidor' : 'Servidor (indisponível)';
             }
         }
     }
@@ -540,12 +788,14 @@ class MessengerClient {
         // Settings toggle (dropdown)
         this.settingsToggleHeader.addEventListener('click', (e) => {
             e.stopPropagation();
-            this.settingsContent.classList.toggle('open');
+            const open = this.settingsContent.classList.toggle('open');
+            this.settingsToggleHeader.setAttribute('aria-expanded', String(open));
         });
         // Close dropdown when clicking outside
         document.addEventListener('click', (e) => {
             if (!this.settingsContent.contains(e.target) && !this.settingsToggleHeader.contains(e.target)) {
                 this.settingsContent.classList.remove('open');
+                this.settingsToggleHeader.setAttribute('aria-expanded', 'false');
             }
         });
 
@@ -601,11 +851,15 @@ class MessengerClient {
     async loadData() {
         try {
             // Load full conversation
+            const sessionKeyAtStart = this.selectedSessionKey;
             const sessionParam = this.selectedSessionKey ? `&session=${encodeURIComponent(this.selectedSessionKey)}` : '';
             const conversationResponse = await fetch(`${this.baseUrl}/api/conversation?limit=50${sessionParam}`);
             if (conversationResponse.ok) {
                 const data = await conversationResponse.json();
+                // descarta resposta de uma sessão que já deixou de ser a selecionada
+                if ((this.selectedSessionKey || null) !== (sessionKeyAtStart || null)) return;
                 this.updateConversation(data.messages);
+                this.conversationReady = true;
             }
         } catch (error) {
             console.error('Failed to load data:', error);
@@ -624,70 +878,71 @@ class MessengerClient {
 
         emptyState.style.display = 'none';
 
-        // Get existing message IDs to avoid duplicates
-        const existingBubbles = container.querySelectorAll('.message-bubble');
         const existingIds = new Set();
-        existingBubbles.forEach(bubble => {
-            if (bubble.dataset.messageId) {
-                existingIds.add(bubble.dataset.messageId);
-            }
+        container.querySelectorAll('.message-bubble').forEach(bubble => {
+            if (bubble.dataset.messageId) existingIds.add(bubble.dataset.messageId);
         });
 
-        // Get waiting indicator to insert messages before it
-        const waitingIndicator = container.querySelector('.waiting-indicator');
-
-        // Check if user is near bottom before adding content
         const wasAtBottom = this.isUserNearBottom();
 
-        // Only render new messages and update status for existing ones
         messages.forEach(message => {
             if (!existingIds.has(message.id)) {
-                // New message - create bubble and insert before waiting indicator
-                const bubble = this.createMessageBubble(message);
-                if (waitingIndicator) {
-                    container.insertBefore(bubble, waitingIndicator);
-                } else {
-                    container.appendChild(bubble);
-                }
-            } else {
-                if (message.role === 'assistant') {
-                    const bubble = container.querySelector(`[data-message-id="${message.id}"]`);
-                    if (bubble) this.decorateAssistantBubble(bubble, message);
-                }
-                // Existing message - update status if it's a user message
-                if (message.role === 'user' && message.status) {
-                    const bubble = container.querySelector(`[data-message-id="${message.id}"]`);
-                    if (bubble) {
-                        const statusEl = bubble.querySelector('.message-status');
-                        if (statusEl) {
-                            // Check if status changed from pending to something else
-                            const wasPending = statusEl.classList.contains('pending');
-                            const isPending = message.status === 'pending';
-
-                            if (wasPending && !isPending) {
-                                // Status changed from pending - remove delete button
-                                const deleteBtn = statusEl.querySelector('.delete-message-btn');
-                                if (deleteBtn) {
-                                    deleteBtn.remove();
-                                }
-                            }
-
-                            // Update status class and text
-                            statusEl.className = `message-status ${message.status}`;
-                            const statusText = statusEl.querySelector('span:last-child');
-                            if (statusText) {
-                                statusText.textContent = message.status.toUpperCase();
-                            }
-                        }
-                    }
-                }
+                container.appendChild(this.createMessageBubble(message));
+                if (message.role === 'assistant') this.notifyArrival();
+                return;
             }
+            const bubble = container.querySelector(`[data-message-id="${message.id}"]`);
+            if (!bubble) return;
+            if (message.role === 'assistant') {
+                this.refreshAssistantText(bubble, message);
+                this.decorateAssistantBubble(bubble, message);
+            }
+            if (message.role === 'user' && message.status) this.updateUserStatus(bubble, message);
         });
 
-        // Only auto-scroll if user was already at the bottom
-        if (wasAtBottom) {
-            this.scrollToBottom();
+        if (wasAtBottom) this.scrollToBottom();
+    }
+
+    // O texto canônico (Markdown completo) chega pelo /api/conversation; o evento SSE traz só um rascunho.
+    refreshAssistantText(bubble, message) {
+        if (message.provisional || typeof message.text !== 'string') return;
+        if (this.messageTexts.get(message.id) === message.text) return;
+        this.renderAssistantText(bubble, message.id, message.text);
+    }
+
+    renderAssistantText(bubble, messageId, text) {
+        const el = bubble.querySelector('.message-text');
+        if (!el) return;
+        this.messageTexts.set(messageId, text);
+        if (window.renderMarkdown) {
+            el.classList.add('markdown');
+            const html = window.renderMarkdown(text);
+            el.innerHTML = html;
+            bubble.classList.toggle('wide', /class="[^"]*\b(table-wrap|code-block)\b/.test(html));
+        } else {
+            el.textContent = text;
         }
+    }
+
+    updateUserStatus(bubble, message) {
+        const statusEl = bubble.querySelector('.message-status');
+        if (!statusEl) return;
+        if (statusEl.classList.contains('pending') && message.status !== 'pending') {
+            const actions = statusEl.querySelector('.pending-actions');
+            if (actions) actions.remove();
+        }
+        statusEl.className = `message-status ${message.status}`;
+        const statusText = statusEl.querySelector('span:last-child');
+        if (statusText) statusText.textContent = message.status.toUpperCase();
+    }
+
+    iconButton(icon, label, cls, size) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = cls;
+        if (window.Icons) b.innerHTML = window.Icons.icon(icon, size || 14);
+        this.tip(b, label);
+        return b;
     }
 
     createMessageBubble(message) {
@@ -695,9 +950,14 @@ class MessengerClient {
         bubble.className = `message-bubble ${message.role}`;
         bubble.dataset.messageId = message.id;
 
+        if (message.role === 'user' && message.attachments && message.attachments.length) {
+            bubble.appendChild(this.renderBubbleAttachments(message.attachments));
+        }
+
         const messageText = document.createElement('div');
         messageText.className = 'message-text';
-        messageText.textContent = message.text;
+        messageText.textContent = message.text || '';
+        bubble.appendChild(messageText);
 
         const messageMeta = document.createElement('div');
         messageMeta.className = 'message-meta';
@@ -707,40 +967,72 @@ class MessengerClient {
         timestamp.textContent = this.formatTimestamp(message.timestamp);
         messageMeta.appendChild(timestamp);
 
-        // Only show status for user messages
         if (message.role === 'user' && message.status) {
             const statusContainer = document.createElement('div');
             statusContainer.className = `message-status ${message.status}`;
 
-            // Add delete button for pending messages (shows on hover)
+            // Fala pendente: ainda dá para apagar ou editar antes de entregar (M3)
             if (message.status === 'pending') {
-                const deleteBtn = document.createElement('span');
-                deleteBtn.className = 'delete-message-btn';
-                deleteBtn.innerHTML = `
-                    <svg class="delete-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
-                        <path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/>
-                    </svg>
-                `;
-                deleteBtn.onclick = (e) => {
-                    e.stopPropagation();
-                    this.deleteMessage(message.id);
-                };
-                statusContainer.appendChild(deleteBtn);
+                const actions = document.createElement('span');
+                actions.className = 'pending-actions';
+                const edit = this.iconButton('edit', 'Editar e reenviar', 'msg-icon-btn edit-message-btn', 13);
+                edit.onclick = (e) => { e.stopPropagation(); this.editPendingMessage(message.id, message.text); };
+                const del = this.iconButton('close', 'Apagar mensagem pendente', 'msg-icon-btn delete-message-btn', 13);
+                del.onclick = (e) => { e.stopPropagation(); this.deleteMessage(message.id); };
+                actions.appendChild(edit);
+                actions.appendChild(del);
+                statusContainer.appendChild(actions);
             }
 
             const statusText = document.createElement('span');
             statusText.textContent = message.status.toUpperCase();
             statusContainer.appendChild(statusText);
-
             messageMeta.appendChild(statusContainer);
         }
 
-        bubble.appendChild(messageText);
         bubble.appendChild(messageMeta);
 
-        if (message.role === 'assistant') this.decorateAssistantBubble(bubble, message);
+        // Barra de ações do balão (aparece no hover/foco; não ocupa espaço)
+        const actions = document.createElement('div');
+        actions.className = 'bubble-actions';
+        const copy = this.iconButton('copy', 'Copiar mensagem', 'icon-btn copy-btn', 14);
+        if (window.Icons) copy.innerHTML = window.Icons.icon('copy', 14, 'class="ic-copy"') + window.Icons.icon('check', 14, 'class="ic-check"');
+        actions.appendChild(copy);
+        bubble.appendChild(actions);
+
+        if (message.role === 'assistant') {
+            this.renderAssistantText(bubble, message.id, message.text || '');
+            this.decorateAssistantBubble(bubble, message);
+        } else {
+            this.messageTexts.set(message.id, message.text || '');
+        }
 
         return bubble;
+    }
+
+    renderBubbleAttachments(attachments) {
+        const wrap = document.createElement('div');
+        wrap.className = 'bubble-attachments';
+        const fmt = window.Attachments ? window.Attachments.formatSize : (n) => n + ' B';
+        attachments.forEach((a) => {
+            if (a.kind === 'image') {
+                const img = document.createElement('img');
+                img.src = `${this.baseUrl}${a.url}`;
+                img.dataset.full = img.src;
+                img.alt = a.name;
+                img.title = `${a.name} · ${fmt(a.size)}`;
+                wrap.appendChild(img);
+            } else {
+                const chip = document.createElement('a');
+                chip.className = 'file-chip';
+                chip.href = `${this.baseUrl}${a.url}`;
+                chip.target = '_blank';
+                chip.rel = 'noopener noreferrer';
+                chip.textContent = `${a.name} · ${fmt(a.size)}`;
+                wrap.appendChild(chip);
+            }
+        });
+        return wrap;
     }
 
     initializeTerminalModal() {
@@ -752,21 +1044,15 @@ class MessengerClient {
         document.getElementById('terminalModalClose').addEventListener('click', () => this.closeTerminalModal());
         const copyAll = document.getElementById('terminalCopyAll');
         copyAll.addEventListener('click', async () => {
-            const ok = await this.copyText(this.terminalRawText);
-            this.flashLabel(copyAll, ok ? 'Copiado!' : 'Falhou');
+            this.flashCopied(copyAll, await this.copyText(this.terminalRawText));
         });
         // Fecha ao clicar no fundo
         this.terminalModal.addEventListener('mousedown', (e) => {
             if (e.target === this.terminalModal) this.closeTerminalModal();
         });
-        // Botão "Copiar" de cada bloco de código (delegado)
-        this.terminalModalBody.addEventListener('click', async (e) => {
-            const btn = e.target.closest('.copy-code-btn');
-            if (!btn) return;
-            const code = btn.closest('.code-block').querySelector('code');
-            const ok = await this.copyText(code ? code.textContent : '');
-            this.flashLabel(btn, ok ? 'Copiado!' : 'Falhou');
-        });
+        // Copiar bloco de código / tabela (delegado, no modal e nos balões)
+        this.terminalModalBody.addEventListener('click', (e) => this.handleCopyClick(e));
+        this.conversationMessages.addEventListener('click', (e) => this.handleCopyClick(e));
         // Esc fecha; Tab fica dentro do modal
         this.terminalModal.addEventListener('keydown', (e) => {
             if (e.key === 'Escape') {
@@ -832,29 +1118,51 @@ class MessengerClient {
         }
     }
 
-    flashLabel(btn, label) {
-        const original = btn.dataset.label || btn.textContent;
-        btn.dataset.label = original;
-        btn.textContent = label;
-        clearTimeout(btn._flash);
-        btn._flash = setTimeout(() => { btn.textContent = original; }, 1500);
+    // Tabela copiada como TSV (cola direto em planilha)
+    tableToTsv(table) {
+        return Array.from(table.rows).map(r => Array.from(r.cells).map(c => c.textContent.replace(/[\t\r\n]+/g, ' ').trim()).join('\t')).join('\n');
     }
 
-    // Acrescenta/atualiza o contador de tokens do turno no balão do assistente
+    async handleCopyClick(e) {
+        const btn = e.target.closest('.copy-btn, .copy-code-btn, .copy-table-btn');
+        if (!btn || btn.id === 'terminalCopyAll') return;
+        let text = '';
+        if (btn.classList.contains('copy-code-btn')) {
+            const code = btn.closest('.code-block').querySelector('code');
+            text = code ? code.textContent : '';
+        } else if (btn.classList.contains('copy-table-btn')) {
+            text = this.tableToTsv(btn.closest('.table-wrap').querySelector('table'));
+        } else {
+            const bubble = btn.closest('.message-bubble');
+            text = (bubble && this.messageTexts.get(bubble.dataset.messageId)) || '';
+        }
+        this.flashCopied(btn, await this.copyText(text));
+    }
+
+    // Feedback: o ícone vira ✓ por 1,2 s (troca de ícone, sem mudar o layout)
+    flashCopied(btn, ok) {
+        if (!ok) { this.toast('Não foi possível copiar.', 'danger'); return; }
+        btn.classList.add('copied');
+        clearTimeout(btn._flash);
+        btn._flash = setTimeout(() => btn.classList.remove('copied'), 1200);
+    }
+
+    // Acrescenta/atualiza botão de terminal, contador de tokens e custo da voz no balão do assistente
     decorateAssistantBubble(bubble, message) {
         const meta = bubble.querySelector('.message-meta');
         if (!meta) return;
         const playback = this.playbackMessages.get(message.id);
-        if (playback) this.renderPlaybackStatus(bubble, message.id);
-        if (message.terminalText) {
+        if (playback) {
+            if (typeof message.spokenText === 'string') playback.spokenText = message.spokenText;
+            this.renderPlaybackStatus(bubble, message.id);
+        }
+        // O texto do terminal só vira ação quando difere do balão (fallback sem speak)
+        const terminalDiffers = message.terminalText && String(message.terminalText).trim() !== String(message.text || '').trim();
+        if (terminalDiffers) {
             this.terminalTexts.set(message.id, message.terminalText);
-            if (!meta.querySelector('.terminal-text-btn')) {
-                const btn = document.createElement('button');
-                btn.type = 'button';
-                btn.className = 'terminal-text-btn';
-                btn.textContent = 'Texto do terminal';
-                btn.title = 'Ver a resposta completa que apareceu no terminal';
-                meta.insertBefore(btn, meta.firstChild.nextSibling);
+            const actions = bubble.querySelector('.bubble-actions');
+            if (actions && !actions.querySelector('.terminal-text-btn')) {
+                actions.insertBefore(this.iconButton('terminal', 'Ver o texto que apareceu no terminal', 'icon-btn terminal-text-btn', 14), actions.firstChild);
             }
         }
         if (message.usage && window.UsagePanel) {
@@ -869,6 +1177,19 @@ class MessengerClient {
             const fmt = window.UsagePanel.fmt;
             el.textContent = `↑ ${fmt(up)} · ↓ ${fmt(u.output_tokens)}`;
             el.title = `Entrada ${fmt(u.input_tokens)} · cache lido ${fmt(u.cache_read_input_tokens)} · cache gravado ${fmt(u.cache_creation_input_tokens)} · ${u.calls} chamada(s). A voz em si não gasta tokens: o custo é o modelo lendo o contexto.`;
+        }
+        if (message.voiceCost && window.UsagePanel) {
+            const v = message.voiceCost;
+            let el = meta.querySelector('.voice-cost');
+            if (!el) {
+                el = document.createElement('span');
+                el.className = 'voice-cost';
+                meta.appendChild(el);
+            }
+            const pct = (x) => (x * 100).toLocaleString('pt-BR', { maximumFractionDigits: 1 });
+            el.innerHTML = (window.Icons ? window.Icons.icon('bolt', 11) : '') + `<span>${v.pctOfTurn == null ? '—' : pct(v.pctOfTurn) + '%'}</span>`;
+            el.title = `custo da voz neste turno (vs. 1 chamada digitada): ${window.UsagePanel.voiceText({ calls: v.calls, pctOfTurn: v.pctOfTurn, pctOf5h: v.pctOf5h })}`;
+            el.setAttribute('aria-label', el.title);
         }
     }
 
@@ -886,7 +1207,7 @@ class MessengerClient {
 
     formatTimestamp(timestamp) {
         const date = new Date(timestamp);
-        return date.toLocaleTimeString();
+        return date.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
     }
 
     // Text input handling
@@ -906,27 +1227,45 @@ class MessengerClient {
 
     async sendTypedMessage() {
         const text = this.messageInput.value.trim();
-        if (!text || this.isInterimText) return;
+        const tray = this.attachTray;
+        if (this.isInterimText) return;
+        if (tray && tray.busy) { this.toast('Aguarde o anexo terminar de enviar.'); return; }
+        const hasAttachments = !!(tray && tray.items.length);
+        if (!text && !hasAttachments) return;
 
         this.messageInput.value = '';
         this.messageInput.style.height = 'auto';
 
-        await this.sendMessage(text);
+        const ids = hasAttachments ? tray.ids : [];
+        const ok = await this.sendMessage(text, ids);
+        if (ok) {
+            if (hasAttachments) tray.take();
+        } else {
+            // falhou: devolve o texto digitado (anexos continuam na bandeja)
+            this.messageInput.value = text;
+            this.autoGrowTextarea();
+            this.toast('Não foi possível enviar a mensagem.', 'danger');
+        }
     }
 
-    async sendMessage(text) {
+    async sendMessage(text, attachmentIds) {
         try {
+            const payload = { text, timestamp: new Date().toISOString(), session: this.selectedSessionKey };
+            if (attachmentIds && attachmentIds.length) payload.attachments = attachmentIds;
             const response = await fetch(`${this.baseUrl}/api/potential-utterances`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ text, timestamp: new Date().toISOString(), session: this.selectedSessionKey })
+                body: JSON.stringify(payload)
             });
 
             if (response.ok) {
                 this.loadData();
+                return true;
             }
+            return false;
         } catch (error) {
             console.error('Failed to send message:', error);
+            return false;
         }
     }
 
@@ -1072,20 +1411,28 @@ class MessengerClient {
             });
 
             if (response.ok) {
-                // Remove the message bubble from DOM immediately
                 const bubble = this.conversationMessages.querySelector(`[data-message-id="${messageId}"]`);
-                if (bubble) {
-                    bubble.remove();
-                }
-                // Refresh to sync with server
+                if (bubble) bubble.remove();
+                this.messageTexts.delete(messageId);
                 this.loadData();
-            } else {
-                const error = await response.json();
-                console.error('Failed to delete message:', error);
-                alert(`Failed to delete: ${error.error || 'Unknown error'}`);
+                return true;
             }
+            let reason = '';
+            try { reason = (await response.json()).error || ''; } catch (e) { /* sem corpo */ }
+            this.toast(reason ? `Não foi possível apagar: ${reason}` : 'Não foi possível apagar (já entregue?).', 'danger');
+            this.loadData();
         } catch (error) {
             console.error('Failed to delete message:', error);
+        }
+        return false;
+    }
+
+    // Edita uma fala pendente: apaga da fila e devolve o texto ao campo para reenviar como nova fala
+    async editPendingMessage(messageId, text) {
+        if (await this.deleteMessage(messageId)) {
+            this.messageInput.value = text || '';
+            this.autoGrowTextarea();
+            this.messageInput.focus();
         }
     }
 
@@ -1315,12 +1662,15 @@ class MessengerClient {
     userIsSpeaking() { return Date.now() - this.lastUserSpeechAt < 1500; }
 
     noteUserSpeech() {
+        const wasSpeaking = this.isSpeaking();
         this.lastUserSpeechAt = Date.now();
         if (this.incomingAudio && !this.incomingAudio.isSfx) {
             this.incomingAudio.skip = true;
             this.setPlaybackStatus(this.incomingAudio.messageId, 'unread', true);
         }
         this.stopReplyPlayback();
+        // Falar por cima corta a TTS e zera a fila do servidor (barge-in)
+        if (wasSpeaking) this.clearServerTtsQueue();
     }
 
     receiveSpokenMessage(data) {
@@ -1329,7 +1679,7 @@ class MessengerClient {
         const old = this.playbackMessages.get(data.messageId);
         const deferred = this.userIsSpeaking() || !!old?.deferred;
         this.playbackMessages.set(data.messageId, { ...old, text: data.text, status: old?.status || 'unread', deferred });
-        this.updateConversation([{ id: data.messageId, role: 'assistant', text: data.text, timestamp: new Date() }]);
+        this.updateConversation([{ id: data.messageId, role: 'assistant', text: data.text, timestamp: new Date(), provisional: true }]);
     }
 
     setPlaybackStatus(messageId, status, deferred) {
@@ -1338,6 +1688,7 @@ class MessengerClient {
         this.playbackMessages.set(messageId, { ...old, status, deferred: deferred ?? old.deferred });
         const bubble = Array.from(this.conversationMessages.querySelectorAll('.message-bubble')).find(b => b.dataset.messageId === messageId);
         if (bubble) this.renderPlaybackStatus(bubble, messageId);
+        this.renderPill();
     }
 
     renderPlaybackStatus(bubble, messageId) {
@@ -1380,9 +1731,11 @@ class MessengerClient {
 
     replayMessage(messageId) {
         const state = this.playbackMessages.get(messageId);
-        if (!state?.text || !window.speechSynthesis || this.userIsSpeaking()) return;
+        // lê só o que é prosa (spokenText); tabelas/código/"não ler" ficam de fora
+        const toRead = typeof state?.spokenText === 'string' ? state.spokenText : state?.text;
+        if (!toRead || !window.speechSynthesis || this.userIsSpeaking()) return;
         this.stopReplyPlayback();
-        const utterance = new SpeechSynthesisUtterance(state.text);
+        const utterance = new SpeechSynthesisUtterance(toRead);
         utterance.lang = 'pt-BR';
         utterance.rate = Math.max(0.25, Math.min(3, this.speechRate / 200));
         const current = { messageId, utterance };

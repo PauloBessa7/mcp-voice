@@ -140,6 +140,7 @@
             this.btn.dataset.ring = r.state;
             const label = 'Consumo · ' + r.tooltip;
             this.btn.title = label + ' (⌘.)';
+            this.btn.dataset.tip = this.btn.title;
             this.btn.setAttribute('aria-label', label);
         }
 
