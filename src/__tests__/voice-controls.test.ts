@@ -100,7 +100,7 @@ function clientSetup() {
   });
   client.audioPlayer.unlock = jest.fn(async () => {});
   made.push(client);
-  return { client, fetchCalls, recognition, doc, proto: (context as any).Client.prototype };
+  return { client, fetchCalls, recognition, doc, win: w, proto: (context as any).Client.prototype };
 }
 
 describe('mutar e chamada (R1-A2)', () => {
@@ -330,5 +330,59 @@ describe('mutar é ação, neutro; âmbar só em alerta (R2-A3)', () => {
     const c = render({ isListening: true, inCall: true });
     expect(c.muteBtn.title).toBe('Clique para mutar — a chamada continua (⌘⇧M)');
     expect(c.callBtn.dataset.active).toBe('true');
+  });
+});
+
+describe('aviso "Claude não está ouvindo" em chamada (R2-A4)', () => {
+  const sw: any = {};
+  vm.runInNewContext(fs.readFileSync(path.join(process.cwd(), 'public', 'session-select.js'), 'utf8'), { window: sw, Date, Number, String, Object, Math });
+
+  function warnSetup(session: any, inCall: boolean) {
+    const { client, proto, fetchCalls, win } = clientSetup();
+    win.SessionUtils = sw.SessionUtils;
+    Object.assign(client, { sessions: [session], selectedSessionKey: session.key, inCall,
+      callWarning: { hidden: true }, callWakeBtn: { disabled: false }, wakeSent: false,
+      renderSessionList: jest.fn(), sendMessage: jest.fn(async () => true) });
+    client.renderCallWarning = proto.renderCallWarning;
+    client.wakeClaude = proto.wakeClaude;
+    client.handleWaiterStatus = proto.handleWaiterStatus;
+    return { client, fetchCalls };
+  }
+
+  it('chamada sem waiter mostra o chip; o waiter voltando (SSE) esconde', () => {
+    const { client } = warnSetup({ key: 's1', inCall: true, waiterAlive: false, needsWaiter: true }, true);
+    client.renderCallWarning();
+    expect(client.callWarning.hidden).toBe(false);
+    client.handleWaiterStatus({ sessionKey: 's1', alive: true });
+    expect(client.callWarning.hidden).toBe(true);
+    client.handleWaiterStatus({ sessionKey: 's1', alive: false });
+    expect(client.callWarning.hidden).toBe(false);
+  });
+
+  it('sem chamada, ou com waiter vivo, não mostra', () => {
+    expect(warnSetup({ key: 's1', waiterAlive: false }, false).client.renderCallWarning()).toBeUndefined();
+    const a = warnSetup({ key: 's1', waiterAlive: false }, false).client; a.renderCallWarning();
+    expect(a.callWarning.hidden).toBe(true);
+    const b = warnSetup({ key: 's1', inCall: true, waiterAlive: true }, true).client; b.renderCallWarning();
+    expect(b.callWarning.hidden).toBe(true);
+  });
+
+  it('chamada só local (servidor sem inCall) também avisa quando não há waiter', () => {
+    const { client } = warnSetup({ key: 's1', waiterAlive: false }, true);
+    client.renderCallWarning();
+    expect(client.callWarning.hidden).toBe(false);
+  });
+
+  it('"Chamar o Claude" envia exatamente uma fala, mesmo com cliques repetidos', async () => {
+    const { client } = warnSetup({ key: 's1', inCall: true, waiterAlive: false }, true);
+    client.renderCallWarning();
+    await Promise.all([client.wakeClaude(), client.wakeClaude(), client.wakeClaude()]);
+    expect(client.sendMessage).toHaveBeenCalledTimes(1);
+    expect(client.sendMessage).toHaveBeenCalledWith('ouça');
+    expect(client.callWakeBtn.disabled).toBe(true);
+    // waiter volta: chip some e o botão é rearmado
+    client.handleWaiterStatus({ sessionKey: 's1', alive: true });
+    expect(client.callWakeBtn.disabled).toBe(false);
+    expect(client.wakeSent).toBe(false);
   });
 });

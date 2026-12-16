@@ -69,6 +69,12 @@
         if (s.waiterAlive) return 'alive';
         return s.serverRunning ? 'running' : 'idle';
     }
+    // Chamada sem waiter: o Claude não está ouvindo. Prefere o needsWaiter do servidor (R2-T2).
+    function needsWaiter(s, localInCall) {
+        if (!s) return false;
+        if (typeof s.needsWaiter === 'boolean') return s.needsWaiter;
+        return !!(s.inCall || localInCall) && !s.waiterAlive;
+    }
     const DOT_TITLES = {
         alive: 'Claude ouvindo nesta sessão',
         running: 'Ativa, sem waiter — fale para tentar acordar',
@@ -100,6 +106,6 @@
     }
 
     root.resolveSelectedSession = resolveSelectedSession;
-    root.SessionUtils = { dotState: dotState, DOT_TITLES: DOT_TITLES, avatarText: avatarText, isServerRunning: isServerRunning, relativeTime: relativeTime, sessionInitial: sessionInitial, groupSessions: groupSessions, nextFocusIndex: nextFocusIndex };
+    root.SessionUtils = { needsWaiter: needsWaiter, dotState: dotState, DOT_TITLES: DOT_TITLES, avatarText: avatarText, isServerRunning: isServerRunning, relativeTime: relativeTime, sessionInitial: sessionInitial, groupSessions: groupSessions, nextFocusIndex: nextFocusIndex };
     if (typeof module !== 'undefined' && module.exports) module.exports = { resolveSelectedSession, ...root.SessionUtils };
 })(typeof window !== 'undefined' ? window : globalThis);

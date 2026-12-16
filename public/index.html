@@ -416,6 +416,13 @@
         .voice-controls[data-state="listening"] .mute-btn, .voice-controls[data-state="call"] .mute-btn { animation: pillRing 1.8s ease-out infinite; }
         .call-confirm { position: absolute; right: 16px; bottom: 100%; margin-bottom: 6px; display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow-md); font-size: 12.5px; z-index: 130; }
         .call-confirm[hidden] { display: none; }
+        .call-confirm { bottom: calc(100% + 40px); }
+        /* aviso âmbar sobreposto (sem ocupar espaço: nada salta) */
+        .call-warning { position: absolute; left: 16px; bottom: 100%; margin-bottom: 6px; display: flex; align-items: center; gap: 8px; padding: 5px 6px 5px 10px; background: var(--surface); border: 1px solid var(--warn); color: var(--warn); border-radius: 999px; box-shadow: var(--shadow-sm); font-size: 12.5px; z-index: 125; max-width: calc(100% - 32px); }
+        .call-warning[hidden] { display: none; }
+        .call-warning > span:nth-child(2) { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .call-warning .warn-ic { display: inline-flex; }
+        .call-warning .confirm-btn { white-space: nowrap; border-color: var(--warn); }
         .confirm-btn { border: 1px solid var(--border); background: var(--surface-2); border-radius: 8px; padding: 4px 10px; font-size: 12.5px; cursor: pointer; }
         .confirm-btn.danger { background: var(--danger); border-color: var(--danger); color: #fff; }
         :root[data-theme="dark"] .confirm-btn.danger { color: #1d2026; }
@@ -725,6 +732,11 @@
 
                 <div class="input-section">
                     <div id="attachTray" class="attach-tray"></div>
+                    <div id="callWarning" class="call-warning" role="status" hidden>
+                        <span class="warn-ic" data-icon="info" data-size="16"></span>
+                        <span>Chamada sem waiter — o Claude só ouve após relançar o waiter</span>
+                        <button id="callWakeBtn" type="button" class="confirm-btn">Chamar o Claude</button>
+                    </div>
                     <div id="callConfirm" class="call-confirm" hidden>
                         <span>Encerrar a chamada para trocar de sessão?</span>
                         <button id="callConfirmYes" type="button" class="confirm-btn danger">Encerrar</button>

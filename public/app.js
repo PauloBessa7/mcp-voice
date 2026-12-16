@@ -108,6 +108,9 @@ class MessengerClient {
         this.voiceControls = document.getElementById('voiceControls');
         this.micBtn = this.muteBtn; // compat: dataset.voiceState
         this.callConfirm = document.getElementById('callConfirm');
+        this.callWarning = document.getElementById('callWarning');
+        this.callWakeBtn = document.getElementById('callWakeBtn');
+        this.wakeSent = false;
 
         // Recognition mode
         this.recognitionModeSelect = document.getElementById('recognitionModeSelect');
@@ -356,6 +359,33 @@ class MessengerClient {
         this.updateTitle(m);
         this.updateFavicon();
         this.updateLevelBars();
+        this.renderCallWarning();
+    }
+
+    // Chip âmbar: em chamada, sem waiter o Claude não ouve (R2-A4). Sobreposto: não muda o layout.
+    renderCallWarning() {
+        if (!this.callWarning || !window.SessionUtils) return;
+        const session = this.sessions.find(x => x.key === this.selectedSessionKey);
+        const show = !!session && window.SessionUtils.needsWaiter(session, this.inCall);
+        if (this.callWarning.hidden === !show) return;
+        this.callWarning.hidden = !show;
+        if (!show) {
+            this.wakeSent = false;
+            if (this.callWakeBtn) this.callWakeBtn.disabled = false;
+        }
+    }
+
+    // Uma única fala curta, que acorda o Claude ocioso (que então relança o waiter)
+    async wakeClaude() {
+        if (this.wakeSent) return;
+        this.wakeSent = true;
+        if (this.callWakeBtn) this.callWakeBtn.disabled = true;
+        const ok = await this.sendMessage('ouça');
+        if (!ok) {
+            this.wakeSent = false;
+            if (this.callWakeBtn) this.callWakeBtn.disabled = false;
+            this.toast('Não foi possível chamar o Claude.', 'danger');
+        }
     }
 
     // Barras de nível ao vivo (botão e pílula). Sem som por >3 s ficam planas.
@@ -675,8 +705,9 @@ testTTSBtn: 'Testar voz', stopSpeechBtn: 'Parar a fala (Esc)', usageBtn: 'Consum
         if (!session) return;
         session.waiterAlive = !!data.alive;
         if (data.alive) session.serverRunning = true;
-        session.needsWaiter = !!session.inCall && !data.alive;
+        if (typeof session.needsWaiter === 'boolean') session.needsWaiter = (!!session.inCall || this.inCall) && !data.alive;
         this.renderSessionList();
+        this.renderCallWarning();
     }
 
     get isNarrow() { return !!this.narrowMq.matches; }
@@ -992,6 +1023,7 @@ testTTSBtn: 'Testar voz', stopSpeechBtn: 'Parar a fala (Esc)', usageBtn: 'Consum
         // Microphone button
         this.muteBtn.addEventListener('click', () => this.toggleMute());
         this.callBtn.addEventListener('click', () => this.toggleCall());
+        if (this.callWakeBtn) this.callWakeBtn.addEventListener('click', () => this.wakeClaude());
         document.getElementById('callConfirmYes').addEventListener('click', () => this.confirmCallSwitch(true));
         document.getElementById('callConfirmNo').addEventListener('click', () => this.confirmCallSwitch(false));
 

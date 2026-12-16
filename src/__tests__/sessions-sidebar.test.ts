@@ -88,4 +88,16 @@ describe('barra lateral de sessões', () => {
       expect(U.avatarText('cifra-finance')).not.toBe(U.avatarText('cifra-finance · 2'));
     });
   });
+
+  describe('R2-A4: chamada sem waiter', () => {
+    it('needsWaiter do servidor tem prioridade; sem ele, inCall && !waiterAlive', () => {
+      expect(U.needsWaiter({ needsWaiter: true, waiterAlive: true }, false)).toBe(true);
+      expect(U.needsWaiter({ needsWaiter: false, inCall: true, waiterAlive: false }, true)).toBe(false);
+      expect(U.needsWaiter({ inCall: true, waiterAlive: false }, false)).toBe(true);
+      expect(U.needsWaiter({ inCall: true, waiterAlive: true }, false)).toBe(false);
+      expect(U.needsWaiter({ waiterAlive: false }, true)).toBe(true); // chamada só local
+      expect(U.needsWaiter({ waiterAlive: false }, false)).toBe(false);
+      expect(U.needsWaiter(undefined, true)).toBe(false);
+    });
+  });
 });
