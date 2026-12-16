@@ -841,11 +841,12 @@ class MessengerClient {
         this.recognition = new SpeechRecognition();
         this.recognition.continuous = true;
         this.recognition.interimResults = true;
-        this.recognition.lang = 'en-US';
+        this.recognition.lang = 'pt-BR';
 
         this.recognition.onresult = (event) => {
             // Skip browser recognition results when using server recognition
             if (this.useServerRecognition) return;
+            this.recognitionRetryDelay = 0;
 
             let interimTranscript = '';
 
@@ -869,23 +870,34 @@ class MessengerClient {
             }
         };
 
+        // Only errors that will not go away on retry turn the mic off; transient ones
+        // (no-speech, aborted, network) end the session and onend restarts it.
+        const FATAL_SPEECH_ERRORS = ['not-allowed', 'service-not-allowed', 'audio-capture', 'language-not-supported'];
+        this.recognitionRetryDelay = 0;
         this.recognition.onerror = (event) => {
-            if (event.error !== 'no-speech') {
+            if (FATAL_SPEECH_ERRORS.includes(event.error)) {
                 console.error('Speech error:', event.error);
                 this.stopVoiceDictation();
+                return;
             }
+            if (event.error !== 'no-speech') console.warn('Speech error (retrying):', event.error);
+            // Back off on repeated network failures so the restart does not spin.
+            this.recognitionRetryDelay = event.error === 'network' ? Math.min(5000, (this.recognitionRetryDelay || 500) * 2) : 0;
         };
 
         this.recognition.onend = () => {
             // Only restart browser recognition if listening and not using server
-            if (this.isListening && !this.useServerRecognition) {
+            if (!this.isListening || this.useServerRecognition) return;
+            const delay = this.recognitionRetryDelay || 0;
+            setTimeout(() => {
+                if (!this.isListening || this.useServerRecognition) return;
                 try {
                     this.recognition.start();
                 } catch (e) {
                     console.error('Failed to restart recognition:', e);
                     this.stopVoiceDictation();
                 }
-            }
+            }, delay);
         };
     }
 
@@ -938,8 +950,10 @@ class MessengerClient {
     }
 
     async syncVoiceStateToServer() {
-        // Re-send current browser voice state to the server after a session reset
-        await this.updateVoiceActive(this.isListening);
+        // Re-send current browser voice state to the server after a session reset.
+        // Only a listening tab reports: a second, idle tab reconnecting must not turn
+        // the voice off for the tab that is listening.
+        if (this.isListening) await this.updateVoiceActive(true);
         await this.syncSelectedVoiceToServer();
     }
 

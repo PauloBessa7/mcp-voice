@@ -2,9 +2,9 @@
   "mcpServers": {
     "voice-hooks": {
       "type": "stdio",
-      "command": "npx",
+      "command": "node",
       "args": [
-        "mcp-voice-hooks@1.0.42",
+        "/Users/paulobessa/Documents/mcp-voice-hooks/bin/cli.js",
         "--skip-hooks"
       ]
     }
