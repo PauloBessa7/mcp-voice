@@ -83,7 +83,7 @@ function clientSetup() {
   const fetchCalls: any[] = [];
   const fetchMock = jest.fn(async (url: string, init?: any) => { fetchCalls.push({ url, init }); return { ok: true, json: async () => ({}) }; });
   const doc: any = { addEventListener: jest.fn(), createElement: () => ({}), title: 'Voice Mode', hidden: false, getElementById: () => null };
-  const w: any = { speechSynthesis: { cancel: jest.fn(), speak: jest.fn() } };
+  const w: any = { speechSynthesis: { cancel: jest.fn(), speak: jest.fn() }, VoiceState: V };
   const context = vm.createContext({ document: doc, window: w, Date, console, setTimeout, clearTimeout, setInterval, clearInterval, fetch: fetchMock,
     SpeechSynthesisUtterance: function() {}, WebSocket: { OPEN: 1 } });
   vm.runInContext(fs.readFileSync(path.join(process.cwd(), 'public/app.js'), 'utf8') + '\nglobalThis.Client = MessengerClient;', context);
@@ -100,7 +100,7 @@ function clientSetup() {
   });
   client.audioPlayer.unlock = jest.fn(async () => {});
   made.push(client);
-  return { client, fetchCalls, recognition };
+  return { client, fetchCalls, recognition, doc };
 }
 
 describe('mutar e chamada (R1-A2)', () => {
@@ -192,5 +192,52 @@ describe('mutar e chamada (R1-A2)', () => {
     const { client } = clientSetup();
     client.requestSessionSwitch('s2');
     expect(client.switchActiveSession).toHaveBeenCalledWith('s2');
+  });
+});
+
+describe('indicador de áudio e título (R1-A3)', () => {
+  function bars(doc: any) {
+    const items = [0, 1, 2, 3, 4].map(() => ({ dataset: {} as any }));
+    doc.querySelectorAll = () => [{ querySelectorAll: () => items }];
+    return items;
+  }
+
+  it('quadros com som mudam a altura das barras em ≥3 níveis; silêncio fica plano', () => {
+    const { client, doc } = clientSetup();
+    const items = bars(doc);
+    Object.assign(client, { muteBtn: {}, isListening: true, voiceKey: 'listening' });
+    const seen = new Set<number>();
+    for (const amp of [0.002, 0.01, 0.05, 0.3]) {
+      client.micRms = 0; client._lastBarsAt = 0; client._barsSig = '';
+      client.noteMicFrame(new Array(128).fill(amp));
+      seen.add(Math.max(...items.map(b => Number(b.dataset.l))));
+    }
+    expect(seen.size).toBeGreaterThanOrEqual(3);
+    // 4 s depois, sem novo som: plano
+    client.lastSoundAt = Date.now() - 4000;
+    client._barsSig = '';
+    client.updateLevelBars();
+    expect(items.map(b => b.dataset.l)).toEqual(['0', '0', '0', '0', '0']);
+  });
+
+  it('mutado na chamada não mostra atividade mesmo com som', () => {
+    const { client, doc } = clientSetup();
+    const items = bars(doc);
+    Object.assign(client, { muteBtn: {}, isListening: true, voiceKey: 'call', captureMuted: true, micRms: 0.3, lastSoundAt: Date.now() });
+    client.updateLevelBars();
+    expect(items.every(b => b.dataset.l === '0')).toBe(true);
+  });
+
+  it('título da aba reflete o estado (e volta ao normal)', () => {
+    const { client, doc } = clientSetup();
+    Object.assign(client, { baseTitle: 'Voice Mode', unseenCount: 0, isListening: true });
+    client.updateTitle();
+    expect(doc.title).toBe('Ouvindo — Voz');
+    client.captureMuted = false; client.inCall = true; client.callSecs = 134;
+    client.updateTitle();
+    expect(doc.title).toBe('Chamada 02:14 — Voz');
+    client.isListening = false; client.inCall = false;
+    client.updateTitle();
+    expect(doc.title).toBe('Voice Mode');
   });
 });

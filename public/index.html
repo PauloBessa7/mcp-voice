@@ -254,11 +254,25 @@
             transition: opacity 0.2s;
         }
         .status-pill.visible { opacity: 1; }
-        .status-pill .pill-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
-        .status-pill[data-state="processing"] .pill-dot { background: var(--warn); animation: pillPulse 1.2s ease-in-out infinite; }
-        .status-pill[data-state="speaking"] .pill-dot { background: var(--accent); animation: pillPulse 0.8s ease-in-out infinite; }
-        .status-pill[data-state="stopped"] .pill-dot { background: var(--text-muted); }
-        .status-pill .pill-stop { pointer-events: none; width: 24px; height: 24px; border-radius: 50%; opacity: 0; background: var(--danger); color: #fff; border: none; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; padding: 0; }
+        .status-pill .pill-dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+        .status-pill .lvl-bars { display: none; }
+        /* cada estado tem cor, ícone e rótulo próprios (distinguíveis também em escala de cinza) */
+        .status-pill[data-state="listening"], .status-pill[data-state="call"] { background: var(--ok); border-color: var(--ok); color: #fff; animation: pillRing 1.8s ease-out infinite; }
+        .status-pill[data-state="listening"] .lvl-bars, .status-pill[data-state="call"] .lvl-bars { display: inline-flex; }
+        .status-pill[data-state="listening"] .pill-dot, .status-pill[data-state="call"] .pill-dot { display: none; }
+        .status-pill[data-state="processing"] { background: var(--warn); border-color: var(--warn); color: #fff; }
+        .status-pill[data-state="processing"] .pill-dot { animation: pillPulse 1.2s ease-in-out infinite; border-radius: 2px; }
+        .status-pill[data-state="speaking"] { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+        .status-pill[data-state="speaking"] .pill-dot { animation: pillPulse 0.8s ease-in-out infinite; }
+        .status-pill[data-state="muted"], .status-pill[data-state="stopped"] { background: var(--surface-2); color: var(--text-muted); }
+        .status-pill[data-state="muted"] .pill-dot { background: none; border: 2px solid currentColor; }
+        :root[data-theme="dark"] .status-pill[data-state="listening"], :root[data-theme="dark"] .status-pill[data-state="call"], :root[data-theme="dark"] .status-pill[data-state="processing"] { color: #0f1115; }
+        @keyframes pillRing { 0% { box-shadow: 0 0 0 0 rgba(22, 163, 74, 0.55); } 100% { box-shadow: 0 0 0 12px rgba(22, 163, 74, 0); } }
+        .lvl-bars { display: inline-flex; align-items: center; gap: 2px; height: 18px; }
+        .lvl-bars i { display: block; width: 3px; height: 3px; border-radius: 2px; background: currentColor; transition: height 0.08s linear; }
+        .lvl-bars i[data-l="1"] { height: 6px; } .lvl-bars i[data-l="2"] { height: 10px; }
+        .lvl-bars i[data-l="3"] { height: 14px; } .lvl-bars i[data-l="4"] { height: 18px; }
+        .status-pill .pill-stop { margin-left: 2px; pointer-events: none; width: 24px; height: 24px; border-radius: 50%; opacity: 0; background: var(--danger); color: #fff; border: none; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; padding: 0; }
         .status-pill.can-stop .pill-stop { pointer-events: auto; opacity: 1; }
         @keyframes pillPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 
@@ -387,6 +401,7 @@
         .voice-controls[data-state="listening"] .mute-btn, .voice-controls[data-state="call"] .mute-btn { background: var(--ok); border-color: var(--ok); color: #fff; }
         :root[data-theme="dark"] .voice-controls[data-state="listening"] .mute-btn, :root[data-theme="dark"] .voice-controls[data-state="call"] .mute-btn { color: #0f1115; }
         .mute-btn[data-voice-state="processing"], .mute-btn[data-voice-state="speaking"] { box-shadow: inset 0 0 0 2px var(--warn); }
+        .voice-controls[data-state="listening"] .mute-btn, .voice-controls[data-state="call"] .mute-btn { animation: pillRing 1.8s ease-out infinite; }
         .call-confirm { position: absolute; right: 16px; bottom: 100%; margin-bottom: 6px; display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow-md); font-size: 12.5px; z-index: 130; }
         .call-confirm[hidden] { display: none; }
         .confirm-btn { border: 1px solid var(--border); background: var(--surface-2); border-radius: 8px; padding: 4px 10px; font-size: 12.5px; cursor: pointer; }
@@ -397,7 +412,8 @@
             .mute-btn, .call-btn { width: 38px; padding: 0; }
         }
         @media (prefers-reduced-motion: reduce) {
-            .status-pill .pill-dot { animation: none !important; }
+            .status-pill, .status-pill .pill-dot, .voice-controls .mute-btn { animation: none !important; }
+            .lvl-bars i { transition: none; }
             .message-bubble { animation: none; }
         }
 
@@ -718,7 +734,8 @@
     <!-- Estado da voz: pílula flutuante (fora do fluxo) -->
     <div id="statusPill" class="status-pill" data-state="inactive" role="status" aria-live="polite">
         <span class="pill-dot"></span>
-        <span id="statusPillText">ouvindo</span>
+        <span class="lvl-bars" aria-hidden="true"><i data-l="0"></i><i data-l="0"></i><i data-l="0"></i><i data-l="0"></i><i data-l="0"></i></span>
+        <span id="statusPillText">Ouvindo</span>
         <button id="stopSpeechBtn" class="pill-stop" type="button" data-icon="stop" data-size="12" data-tip-text="Parar a fala (Esc)"></button>
     </div>
 

@@ -208,6 +208,7 @@ class MessengerClient {
         // Initialize
         this.hydrateIcons();
         this.renderVoiceControls();
+        setInterval(() => this.updateLevelBars(), 300); // achata as barras quando o som cessa
         this.initializeTheme();
         this.initializeShortcuts();
         this.initializeAttachments();
@@ -321,13 +322,17 @@ class MessengerClient {
         const set = (btn, icon, label) => {
             const ic = btn.querySelector('.vb-ic');
             const key = icon;
-            if (Icons && ic.dataset.icon !== key) { ic.innerHTML = Icons.icon(icon, 18); ic.dataset.icon = key; }
+            if (ic.dataset.icon !== key) {
+                ic.innerHTML = icon === 'bars' ? '<span class="lvl-bars" aria-hidden="true"><i data-l="0"></i><i data-l="0"></i><i data-l="0"></i><i data-l="0"></i><i data-l="0"></i></span>'
+                    : (Icons ? Icons.icon(icon, 18) : '');
+                ic.dataset.icon = key;
+            }
             btn.querySelector('.vb-label').textContent = label;
         };
         if (this.voiceControls) this.voiceControls.dataset.state = m.mode;
         this.muteBtn.dataset.voiceState = this.currentVoiceState;
         this.muteBtn.setAttribute('aria-pressed', String(m.mode === 'muted'));
-        set(this.muteBtn, m.mode === 'muted' ? 'micOff' : 'mic', m.muteLabel);
+        set(this.muteBtn, m.mode === 'muted' ? 'micOff' : 'bars', m.muteLabel);
         const muteTip = m.mode === 'muted'
             ? (this.inCall ? 'Reativar microfone (a chamada continua) (⌘⇧M)' : 'Ativar microfone (⌘⇧M)')
             : (this.inCall ? 'Mutar microfone — a chamada continua (⌘⇧M)' : 'Mutar microfone (⌘⇧M)');
@@ -346,6 +351,51 @@ class MessengerClient {
             if (this.stopSpeechBtn) this.stopSpeechBtn.disabled = !canStop;
         }
         if (this.headerState) this.headerState.textContent = m.label ? '· ' + m.label : '';
+        this.voiceKey = m.key;
+        this.updateTitle(m);
+        this.updateFavicon();
+        this.updateLevelBars();
+    }
+
+    // Barras de nível ao vivo (botão e pílula). Sem som por >3 s ficam planas.
+    updateLevelBars() {
+        if (!window.VoiceState || !this.muteBtn) return;
+        const active = this.voiceKey === 'listening' || this.voiceKey === 'call' || this.voiceKey === 'speaking' || this.voiceKey === 'processing';
+        const levels = (!active || this.captureMuted || !this.isListening)
+            ? [0, 0, 0, 0, 0]
+            : window.VoiceState.levelBars(this.micRms || 0, Date.now(), this.lastSoundAt, 5);
+        const sig = levels.join('');
+        if (sig === this._barsSig) return;
+        this._barsSig = sig;
+        document.querySelectorAll('.lvl-bars').forEach((group) => {
+            group.querySelectorAll('i').forEach((bar, i) => { bar.dataset.l = String(levels[i] || 0); });
+        });
+    }
+
+    // Chamado a cada quadro de áudio capturado
+    noteMicFrame(frame) {
+        if (!window.VoiceState) return;
+        const r = window.VoiceState.rms(frame);
+        this.micRms = Math.max(r, (this.micRms || 0) * 0.7); // decai suave
+        if (r >= 0.004) this.lastSoundAt = Date.now();
+        const now = Date.now();
+        if (now - (this._lastBarsAt || 0) < 80) return;
+        this._lastBarsAt = now;
+        this.updateLevelBars();
+    }
+
+    updateTitle(model) {
+        if (!window.VoiceState) return;
+        document.title = window.VoiceState.titleFor(model || this.voiceModel(), this.unseenCount, this.baseTitle);
+    }
+
+    updateFavicon() {
+        const link = document.getElementById('favicon');
+        if (!link || !window.VoiceState) return;
+        if (!this._favBase) this._favBase = link.href;
+        const color = this.unseenCount > 0 ? '#ef4444' : window.VoiceState.DOT_COLORS[this.voiceKey];
+        if (!color) { if (link.href !== this._favBase) link.href = this._favBase; return; }
+        link.href = "data:image/svg+xml," + encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='#4f46e5'/><rect x='13' y='6' width='6' height='13' rx='3' fill='white'/><path d='M9 15a7 7 0 0 0 14 0M16 22v4' stroke='white' stroke-width='2' fill='none' stroke-linecap='round'/><circle cx='25' cy='7' r='6' fill='" + color + "' stroke='white' stroke-width='2'/></svg>");
     }
 
     // ---------- Mutar e chamada bilateral ----------
@@ -589,26 +639,17 @@ testTTSBtn: 'Testar voz', stopSpeechBtn: 'Parar a fala (Esc)', usageBtn: 'Consum
     notifyArrival() {
         if (!document.hidden || !this.conversationReady) return;
         this.unseenCount++;
-        document.title = `(${this.unseenCount}) Voz`;
-        this.setFaviconDot(true);
+        if (window.VoiceState) { this.updateTitle(); this.updateFavicon(); }
+        else document.title = `(${this.unseenCount}) Voz`;
         const mode = this.feedbackSoundModeSelect ? this.feedbackSoundModeSelect.value : 'continuous';
         if (mode !== 'off') this.playBeep();
     }
 
     clearArrival() {
-        if (!this.unseenCount && document.title === this.baseTitle) return;
+        if (!this.unseenCount) return;
         this.unseenCount = 0;
-        document.title = this.baseTitle;
-        this.setFaviconDot(false);
-    }
-
-    setFaviconDot(on) {
-        const link = document.getElementById('favicon');
-        if (!link) return;
-        if (!this._favBase) this._favBase = link.href;
-        link.href = on
-            ? "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234f46e5'/%3E%3Crect x='13' y='6' width='6' height='13' rx='3' fill='white'/%3E%3Cpath d='M9 15a7 7 0 0 0 14 0M16 22v4' stroke='white' stroke-width='2' fill='none' stroke-linecap='round'/%3E%3Ccircle cx='25' cy='7' r='6' fill='%23ef4444' stroke='white' stroke-width='2'/%3E%3C/svg%3E"
-            : this._favBase;
+        if (window.VoiceState) { this.updateTitle(); this.updateFavicon(); }
+        else document.title = this.baseTitle;
     }
 
     playBeep() {
@@ -1974,6 +2015,7 @@ testTTSBtn: 'Testar voz', stopSpeechBtn: 'Parar a fala (Esc)', usageBtn: 'Consum
 
             this.audioWorkletNode = new AudioWorkletNode(this.audioContext, 'audio-capture-processor');
             this.audioWorkletNode.port.onmessage = (e) => {
+                if (e.data.type === 'audio-frame') this.noteMicFrame(e.data.frame);
                 if (e.data.type === 'audio-frame' && this.audioWs && this.audioWs.readyState === WebSocket.OPEN && !this._micMuted && !this.captureMuted) {
                     // Convert Float32 [-1,1] to Int16 PCM
                     const float32 = e.data.frame;
