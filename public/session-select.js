@@ -50,6 +50,31 @@
         return m ? m[0].toUpperCase() : '?';
     }
 
+    // Texto do avatar: 2 letras (iniciais das palavras) ou, para duplicatas "nome · 2", letra + número.
+    function avatarText(label) {
+        label = String(label || '');
+        const dup = label.match(/^(.*?)\s*·\s*(\d+)\s*$/);
+        const base = dup ? dup[1] : label;
+        const first = sessionInitial(base);
+        if (dup) return first + dup[2];
+        const words = base.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+        if (words.length >= 2) return (sessionInitial(words[0]) + sessionInitial(words[1]));
+        const letters = (base.match(/[\p{L}\p{N}]/gu) || []);
+        return letters.length >= 2 ? (letters[0] + letters[1]).toUpperCase() : first;
+    }
+
+    // Ponto da sessão: alive = waiter ouvindo de verdade; running = servidor ativo sem waiter; idle = inativa.
+    function dotState(s) {
+        if (!s) return 'idle';
+        if (s.waiterAlive) return 'alive';
+        return s.serverRunning ? 'running' : 'idle';
+    }
+    const DOT_TITLES = {
+        alive: 'Claude ouvindo nesta sessão',
+        running: 'Ativa, sem waiter — fale para tentar acordar',
+        idle: 'Sessão inativa',
+    };
+
     // Agrupa: principais (ordem recebida) com seus subagentes aninhados por sessionId.
     function groupSessions(list) {
         const mains = [];
@@ -75,6 +100,6 @@
     }
 
     root.resolveSelectedSession = resolveSelectedSession;
-    root.SessionUtils = { isServerRunning: isServerRunning, relativeTime: relativeTime, sessionInitial: sessionInitial, groupSessions: groupSessions, nextFocusIndex: nextFocusIndex };
+    root.SessionUtils = { dotState: dotState, DOT_TITLES: DOT_TITLES, avatarText: avatarText, isServerRunning: isServerRunning, relativeTime: relativeTime, sessionInitial: sessionInitial, groupSessions: groupSessions, nextFocusIndex: nextFocusIndex };
     if (typeof module !== 'undefined' && module.exports) module.exports = { resolveSelectedSession, ...root.SessionUtils };
 })(typeof window !== 'undefined' ? window : globalThis);

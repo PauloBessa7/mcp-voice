@@ -61,4 +61,31 @@ describe('barra lateral de sessões', () => {
     expect(sh.Shortcuts.resolveShortcut({ key: 'B', ctrlKey: true })).toBe('toggle-sidebar');
     expect(sh.Shortcuts.resolveShortcut({ key: 'b' })).toBeNull();
   });
+
+  describe('R2-A1: pontos com 3 níveis e avatares', () => {
+    it('A (waiter) = alive, B (só servidor) = running, C = idle', () => {
+      expect(U.dotState({ waiterAlive: true, serverRunning: true })).toBe('alive');
+      expect(U.dotState({ waiterAlive: false, serverRunning: true })).toBe('running');
+      expect(U.dotState({ waiterAlive: false, serverRunning: false })).toBe('idle');
+      expect(U.dotState({})).toBe('idle');
+      expect(U.dotState(undefined)).toBe('idle');
+    });
+
+    it('tooltips corretos em cada estado', () => {
+      expect(U.DOT_TITLES.alive).toBe('Claude ouvindo nesta sessão');
+      expect(U.DOT_TITLES.running).toBe('Ativa, sem waiter — fale para tentar acordar');
+      expect(U.DOT_TITLES.idle).toBe('Sessão inativa');
+    });
+
+    it('avatar tem 2 letras; duplicatas "nome · 2" ganham o número', () => {
+      expect(U.avatarText('cifra-finance')).toBe('CF');
+      expect(U.avatarText('voice')).toBe('VO');
+      expect(U.avatarText('x')).toBe('X');
+      expect(U.avatarText('cifra-finance · 2')).toBe('C2');
+    });
+
+    it('2 sessões de mesmo basename têm avatares diferentes no trilho', () => {
+      expect(U.avatarText('cifra-finance')).not.toBe(U.avatarText('cifra-finance · 2'));
+    });
+  });
 });

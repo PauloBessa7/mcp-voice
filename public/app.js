@@ -673,7 +673,8 @@ testTTSBtn: 'Testar voz', stopSpeechBtn: 'Parar a fala (Esc)', usageBtn: 'Consum
         const session = this.sessions.find(x => x.key === data.sessionKey);
         if (!session) return;
         session.waiterAlive = !!data.alive;
-        if ('serverRunning' in session) session.serverRunning = !!data.alive || session.serverRunning;
+        if (data.alive) session.serverRunning = true;
+        session.needsWaiter = !!session.inCall && !data.alive;
         this.renderSessionList();
     }
 
@@ -823,16 +824,17 @@ testTTSBtn: 'Testar voz', stopSpeechBtn: 'Parar a fala (Esc)', usageBtn: 'Consum
             const isSub = !!session.agentId;
             const label = this.sessionDisplayLabel(session);
             const pending = Math.max(this.unreadCounts[session.key] || 0, session.pendingCount || 0);
-            const alive = U.isServerRunning(session);
+            const dot = U.dotState(session);
             const sub = U.relativeTime(session.lastActivity || session.lastHookAt);
             const classes = ['session-item'];
             if (isActive) classes.push('active');
             if (isSub) classes.push('sub-agent');
-            const dotTip = alive ? 'Servidor ouvindo nesta sessão' : 'Sem waiter';
+            const dotTip = U.DOT_TITLES[dot];
             let html = `<div class="${classes.join(' ')}" role="listitem" tabindex="0" data-session-key="${this.escapeHtml(session.key).replace(/"/g, '&quot;')}" title="${this.escapeHtml(label)} — ${dotTip}"${isActive ? ' aria-current="true"' : ''}>`;
-            html += `<span class="session-avatar" aria-hidden="true">${this.escapeHtml(U.sessionInitial(label))}<span class="waiter-dot${alive ? ' alive' : ''}" title="${dotTip}"></span></span>`;
+            html += `<span class="session-avatar" aria-hidden="true">${this.escapeHtml(U.avatarText(label))}<span class="waiter-dot ${dot}" title="${dotTip}"></span></span>`;
             html += `<span class="session-text"><span class="session-label">${this.escapeHtml(label)}</span>`;
-            html += `<span class="session-sub">${this.escapeHtml(sub || (alive ? 'ouvindo' : ''))}</span></span>`;
+            html += `<span class="session-sub">${this.escapeHtml(sub || (dot === 'alive' ? 'ouvindo' : ''))}</span></span>`;
+            if (session.inCall) html += `<span class="session-call" title="Em chamada" aria-label="Em chamada">${window.Icons ? window.Icons.icon('phone', 14) : ''}</span>`;
             if (subCount) {
                 const open = this.expandedGroups.has(session.sessionId);
                 const t = `${open ? 'Recolher' : 'Mostrar'} ${subCount} agente(s)`;
@@ -875,10 +877,10 @@ testTTSBtn: 'Testar voz', stopSpeechBtn: 'Parar a fala (Esc)', usageBtn: 'Consum
         const session = this.sessions.find(x => x.key === this.selectedSessionKey);
         const label = session ? this.sessionDisplayLabel(session) : 'Sessões';
         this.currentSessionLabel.textContent = label;
-        const alive = window.SessionUtils.isServerRunning(session);
+        const dot = window.SessionUtils.dotState(session);
         if (this.headerWaiterDot) {
-            this.headerWaiterDot.classList.toggle('alive', alive);
-            this.headerWaiterDot.title = alive ? 'Servidor ouvindo nesta sessão' : 'Sem waiter';
+            this.headerWaiterDot.className = 'waiter-dot ' + dot;
+            this.headerWaiterDot.title = window.SessionUtils.DOT_TITLES[dot];
         }
     }
 

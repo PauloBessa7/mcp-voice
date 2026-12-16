@@ -156,6 +156,9 @@
 
         .waiter-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--text-muted); opacity: 0.55; flex-shrink: 0; transition: background 0.2s, opacity 0.2s; }
         .waiter-dot.alive { background: var(--ok); opacity: 1; box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.18); animation: dotPulse 2s ease-in-out infinite; }
+        /* ativa sem waiter: anel âmbar oco; inativa: ponto cinza pequeno e apagado */
+        .waiter-dot.running { background: transparent; border: 2px solid var(--warn); opacity: 1; box-sizing: border-box; }
+        .waiter-dot.idle { opacity: 0.4; transform: scale(0.75); }
         @keyframes dotPulse { 0%, 100% { box-shadow: 0 0 0 2px rgba(22, 163, 74, 0.35); } 50% { box-shadow: 0 0 0 5px rgba(22, 163, 74, 0); } }
         @media (prefers-reduced-motion: reduce) { .waiter-dot.alive { animation: none; } }
 
@@ -445,13 +448,16 @@
         .session-item.active { background: var(--accent-soft); color: var(--accent); }
         .session-item.sub-agent { min-height: 32px; margin-left: 18px; font-size: 12px; color: var(--text-muted); }
         .session-item.sub-agent.active { color: var(--accent); }
-        .session-avatar { position: relative; width: 32px; height: 32px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border); display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; flex-shrink: 0; text-transform: uppercase; color: var(--text); }
+        .session-avatar { position: relative; min-width: 32px; width: 32px; height: 32px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border); display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: 12px; letter-spacing: -0.02em; flex-shrink: 0; text-transform: uppercase; color: var(--text); }
         .session-item.active .session-avatar { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
-        .session-avatar .waiter-dot { position: absolute; right: -3px; bottom: -3px; border: 2px solid var(--surface); box-sizing: content-box; width: 8px; height: 8px; }
+        .session-avatar .waiter-dot { position: absolute; right: -4px; bottom: -4px; border: 2px solid var(--surface); box-sizing: border-box; width: 11px; height: 11px; }
+        .session-avatar .waiter-dot.running { background: var(--surface); border-color: var(--warn); }
         .session-text { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
         .session-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
         .session-sub { font-size: 11px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
         .session-item.active .session-sub { color: var(--accent); opacity: 0.85; }
+        .session-call { color: var(--ok); display: inline-flex; flex-shrink: 0; }
+        .session-sidebar.collapsed .session-call { display: none; }
         .session-badge { background: var(--danger); color: #fff; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 10px; min-width: 18px; text-align: center; flex-shrink: 0; }
         :root[data-theme="dark"] .session-badge { color: #1d2026; }
         .session-expand { background: none; border: none; color: var(--text-muted); cursor: pointer; padding: 2px; border-radius: 4px; display: inline-flex; flex-shrink: 0; }
