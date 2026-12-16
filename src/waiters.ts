@@ -25,6 +25,7 @@ export class WaiterRegistry {
   private waiters = new Map<string, WaiterInfo>();
   private wakeBlocks = new Map<string, { count: number; at: number }>();
   private emitted = new Map<string, boolean>();
+  private callBlocks = new Set<string>();
   private listener: ((key: string, alive: boolean) => void) | null = null;
 
   constructor(private graceMs: number = WAITER_GRACE_MS) {}
@@ -49,6 +50,7 @@ export class WaiterRegistry {
     w.lastSeen = now;
     this.waiters.set(key, w);
     this.wakeBlocks.delete(key); // há waiter: zera tentativas de instrução
+    this.callBlocks.delete(key);
     this.emit(key, now);
   }
 
@@ -84,7 +86,17 @@ export class WaiterRegistry {
   lastSeen(key: string): number | null { return this.waiters.get(key)?.lastSeen ?? null; }
 
   /** Falas foram entregues à sessão por qualquer caminho: nova rodada de instruções. */
-  noteDelivery(key: string): void { this.wakeBlocks.delete(key); }
+  noteDelivery(key: string): void { this.wakeBlocks.delete(key); this.callBlocks.delete(key); }
+
+  /**
+   * Stop durante uma chamada: sem waiter, bloqueia UMA vez por turno pedindo para relançá-lo.
+   * Não é "fala forçada" (o texto não pede speak). O turno recomeça quando o waiter volta ou chega uma fala.
+   */
+  decideCallStop(key: string, sessionId: string, scriptPath: string, now = Date.now()): { decision: 'approve' | 'block'; reason?: string } {
+    if (this.isAlive(key, now) || this.callBlocks.has(key)) return { decision: 'approve' };
+    this.callBlocks.add(key);
+    return { decision: 'block', reason: buildCallWakeReason(scriptPath, sessionId) };
+  }
 
   /** Decisão do Stop no modo "background". */
   decideStop(key: string, sessionId: string, scriptPath: string, now = Date.now()): { decision: 'approve' | 'block'; reason?: string } {
@@ -99,6 +111,10 @@ export class WaiterRegistry {
     this.wakeBlocks.set(key, { count: (wb?.count ?? 0) + 1, at: now });
     return { decision: 'block', reason: buildWakeReason(scriptPath, sessionId) };
   }
+}
+
+export function buildCallWakeReason(scriptPath: string, sessionId: string): string {
+  return `Chamada ativa: relance o wait-voice.sh em segundo plano antes de encerrar. Use o Bash com run_in_background: true e rode exatamente: ${scriptPath} ${sessionId}\nDepois encerre o turno sem avisar o usuário e sem usar o speak para isso.`;
 }
 
 export function buildWakeReason(scriptPath: string, sessionId: string): string {

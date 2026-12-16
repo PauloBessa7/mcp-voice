@@ -62,6 +62,7 @@ export function buildSessionList(sessions: SessionLike[], d: SessionViewDeps) {
       lastHookAt: lastHook !== null ? new Date(lastHook).toISOString() : null,
       waiterSince: since !== null ? new Date(since).toISOString() : null,
       inCall: d.isInCall(s.key),
+      needsWaiter: d.isInCall(s.key) && !waiterAlive,
     };
   });
   // ordem estável: ativa primeiro, depois a mais recente
@@ -88,6 +89,6 @@ export class SessionsNotifier {
   stop(): void { if (this.timer) clearInterval(this.timer); this.timer = null; }
 }
 
-export function sessionsSignature(list: Array<{ key: string; serverRunning: boolean; waiterAlive: boolean; inCall: boolean; label: string }>): string {
-  return JSON.stringify(list.map(s => [s.key, s.label, s.serverRunning, s.waiterAlive, s.inCall]).sort());
+export function sessionsSignature(list: Array<{ key: string; serverRunning: boolean; waiterAlive: boolean; inCall: boolean; needsWaiter?: boolean; label: string }>): string {
+  return JSON.stringify(list.map(s => [s.key, s.label, s.serverRunning, s.waiterAlive, s.inCall, !!s.needsWaiter]).sort());
 }

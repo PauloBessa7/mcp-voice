@@ -61,3 +61,49 @@ describe('/api/call', () => {
     expect(Date.now() - t0).toBeLessThan(1000);
   });
 });
+
+describe('chamada sem waiter (needsWaiter + Stop)', () => {
+  let server: TestServer;
+  beforeEach(async () => { server = new TestServer(); await server.start(); });
+  afterEach(async () => { await server.stop(); });
+  const post = (p: string, body: any) => fetch(`${server.url}${p}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const stop = async () => (await (await post('/api/hooks/stop', { session_id: 's1' })).json()) as any;
+  const needs = async () => ((await (await fetch(`${server.url}/api/sessions`)).json()) as any).sessions[0].needsWaiter;
+  const key = JSON.stringify(['s1', 'main']);
+
+  beforeEach(async () => { await post('/api/hooks/post-tool', { session_id: 's1' }); });
+
+  it('sem chamada: needsWaiter false e Stop aprova (regressão)', async () => {
+    expect(await needs()).toBe(false);
+    expect((await stop()).decision).toBe('approve');
+  });
+
+  it('inCall sem waiter: needsWaiter true; Stop bloqueia uma vez e depois aprova', async () => {
+    await post('/api/call', { active: true, sessionKey: key });
+    expect(await needs()).toBe(true);
+    const a = await stop();
+    expect(a.decision).toBe('block');
+    expect(a.reason).toContain('relance o wait-voice.sh');
+    expect(a.reason).not.toMatch(/must speak|speak tool to respond/i);
+    expect((await stop()).decision).toBe('approve');
+  });
+
+  it('inCall com waiter vivo: needsWaiter false e Stop aprova; o sessions-changed dispara na mudança', async () => {
+    await post('/api/call', { active: true, sessionKey: key });
+    const n0 = server.sseEvents.filter(e => e.type === 'sessions-changed').length;
+    const w = fetch(`${server.url}/api/wait-utterance?session=s1&timeout=1`);
+    await new Promise(r => setTimeout(r, 80));
+    expect(await needs()).toBe(false);
+    expect((await stop()).decision).toBe('approve');
+    expect(server.sseEvents.filter(e => e.type === 'sessions-changed').length).toBeGreaterThan(n0);
+    await w;
+  });
+
+  it('um novo turno (fala entregue) libera novo bloqueio', async () => {
+    await post('/api/call', { active: true, sessionKey: key });
+    expect((await stop()).decision).toBe('block');
+    expect((await stop()).decision).toBe('approve');
+    server.waiterRegistry.noteDelivery(key);
+    expect((await stop()).decision).toBe('block');
+  });
+});

@@ -1087,6 +1087,12 @@ function handleHookRequest(attemptedAction: 'tool' | 'speak' | 'stop' | 'post-to
       };
     }
 
+    // Chamada ativa sem waiter: pede (uma vez por turno) para relançar o waiter, em qualquer modo
+    if (!s.agentId && callState.isActive(s.key)) {
+      const d = waiterRegistry.decideCallStop(s.key, s.sessionId, WAIT_VOICE_SCRIPT);
+      if (d.decision === 'block') return d;
+    }
+
     // Modo "background": em vez de segurar o turno, exige um waiter em segundo plano (só agente principal)
     if (getWakeMode() === 'background' && !s.agentId) {
       return waiterRegistry.decideStop(s.key, s.sessionId, WAIT_VOICE_SCRIPT);
