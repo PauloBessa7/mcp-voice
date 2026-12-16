@@ -21,6 +21,7 @@ import { WaiterRegistry, getWakeMode, mountWaitUtterance, isVoiceInfraToolCall }
 import { StatuslineStore, mountStatusline } from './statusline.js';
 import { UsageTracker, applyStopResult, type MessageUsage, type VoiceCost } from './usage.js';
 import { toSpokenText } from './speakable.js';
+import { AttachmentStore, mountAttachments, formatUtteranceBody, type AttachmentInfo } from './attachments.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
   CallToolRequestSchema,
@@ -144,6 +145,7 @@ interface Utterance {
   text: string;
   timestamp: Date;
   status: 'pending' | 'delivered' | 'responded';
+  attachments?: AttachmentInfo[];
 }
 
 // Conversation message type for full conversation history
@@ -157,6 +159,7 @@ interface ConversationMessage {
   usage?: MessageUsage;  // Consumo de tokens do turno (só assistente)
   spokenText?: string;   // O que a TTS lê (derivado de `text`, só assistente vindo de speak)
   voiceCost?: VoiceCost; // Custo da voz no turno (só assistente)
+  attachments?: AttachmentInfo[]; // Anexos (só usuário)
   fallback?: boolean;    // Balão criado a partir do texto do terminal (turno sem speak, não lido)
 }
 
@@ -164,12 +167,13 @@ class UtteranceQueue {
   utterances: Utterance[] = [];
   messages: ConversationMessage[] = []; // Full conversation history
 
-  add(text: string, timestamp?: Date): Utterance {
+  add(text: string, timestamp?: Date, attachments?: AttachmentInfo[]): Utterance {
     const utterance: Utterance = {
       id: randomUUID(),
       text: text.trim(),
       timestamp: timestamp || new Date(),
-      status: 'pending'
+      status: 'pending',
+      ...(attachments?.length ? { attachments } : {}),
     };
 
     this.utterances.push(utterance);
@@ -180,7 +184,8 @@ class UtteranceQueue {
       role: 'user',
       text: utterance.text,
       timestamp: utterance.timestamp,
-      status: utterance.status
+      status: utterance.status,
+      ...(attachments?.length ? { attachments } : {}),
     });
 
     debugLog(`[Queue] queued: "${utterance.text}"	[id: ${utterance.id}]`);
@@ -690,14 +695,23 @@ app.use(express.static(path.join(__dirname, '..', 'public')));
 app.post('/api/potential-utterances', (req: Request, res: Response) => {
   const { text, timestamp } = req.body;
 
-  if (!text || !text.trim()) {
+  // Anexos já enviados por POST /api/attachments (texto pode ser vazio se houver anexo)
+  const attachmentIds: unknown[] = Array.isArray(req.body.attachments) ? req.body.attachments : [];
+  const attachments: AttachmentInfo[] = [];
+  for (const id of attachmentIds) {
+    const a = typeof id === 'string' ? attachmentStore.get(id) : null;
+    if (!a) { res.status(400).json({ error: 'Anexo não encontrado (pode ter expirado).' }); return; }
+    attachments.push(a);
+  }
+
+  if ((!text || !String(text).trim()) && attachments.length === 0) {
     res.status(400).json({ error: 'Text is required' });
     return;
   }
 
   const session = getSessionFromRequest(req);
   const parsedTimestamp = timestamp ? new Date(timestamp) : undefined;
-  const utterance = session.queue.add(text, parsedTimestamp);
+  const utterance = session.queue.add(text || '', parsedTimestamp, attachments);
   res.json({
     success: true,
     utterance: {
@@ -705,6 +719,7 @@ app.post('/api/potential-utterances', (req: Request, res: Response) => {
       text: utterance.text,
       timestamp: utterance.timestamp,
       status: utterance.status,
+      ...(attachments.length ? { attachments } : {}),
     },
   });
 });
@@ -739,6 +754,7 @@ app.get('/api/conversation', (req: Request, res: Response) => {
       status: m.status, // Only present for user messages
       terminalText: m.terminalText,
       usage: m.usage,
+      attachments: m.attachments,
       spokenText: m.spokenText,
       voiceCost: m.voiceCost,
       fallback: m.fallback,
@@ -789,9 +805,15 @@ function dequeueUtterancesCore(session?: SessionState) {
     utterances: pendingUtterances.map(u => ({
       text: u.text,
       timestamp: u.timestamp,
+      ...(u.attachments?.length ? { attachments: u.attachments } : {}),
     })),
   };
 }
+
+// Anexos do chat (Cmd+V / arrastar): salvos em disco, limpos por TTL
+const attachmentStore = new AttachmentStore();
+mountAttachments(app, attachmentStore);
+attachmentStore.startSweeper();
 
 // Waiters em segundo plano (bin/wait-voice.sh): acordam o Claude ocioso quando o usuário fala
 const waiterRegistry = new WaiterRegistry();
@@ -866,6 +888,7 @@ async function waitForUtteranceCore(session?: SessionState) {
           id: u.id,
           text: u.text,
           timestamp: u.timestamp,
+          ...(u.attachments?.length ? { attachments: u.attachments } : {}),
           status: 'delivered', // They are now delivered
         })),
         count: pendingUtterances.length,
@@ -1811,7 +1834,7 @@ function attachWsUpgrade(server: http.Server | https.Server) {
 // Helper function to format voice utterances for display
 function formatVoiceUtterances(utterances: any[]): string {
   const utteranceTexts = utterances
-    .map(u => `"${u.text}"`)
+    .map(u => formatUtteranceBody(u))
     .join('\n');
 
   return `Assistant received voice input from the user (${utterances.length} utterance${utterances.length !== 1 ? 's' : ''}):\n\n${utteranceTexts}${getVoiceResponseReminder()}`;

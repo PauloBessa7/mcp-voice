@@ -120,23 +120,23 @@ export function sessionKeyFromParam(param: string): { key: string; sessionId: st
 }
 
 interface QueueLike {
-  utterances: Array<{ id: string; text: string; timestamp: Date; status: string }>;
+  utterances: Array<{ id: string; text: string; timestamp: Date; status: string; attachments?: Array<{ path: string }> }>;
   markDelivered(id: string): void;
 }
 
 /** Retira as falas pendentes (mais antigas primeiro) marcando-as entregues de forma síncrona (atômico). */
-export function dequeuePending(queue: QueueLike): Array<{ text: string; timestamp: Date }> {
+export function dequeuePending(queue: QueueLike): Array<{ text: string; timestamp: Date; attachments?: Array<{ path: string }> }> {
   const pending = queue.utterances
     .filter(u => u.status === 'pending')
     .sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime());
   pending.forEach(u => queue.markDelivered(u.id));
-  return pending.map(u => ({ text: u.text, timestamp: u.timestamp }));
+  return pending.map(u => ({ text: u.text, timestamp: u.timestamp, ...(u.attachments?.length ? { attachments: u.attachments } : {}) }));
 }
 
 export interface WaitEndpointDeps {
   registry: WaiterRegistry;
   getSession(key: string, sessionId: string, agentId: string | null): { queue: QueueLike };
-  format(utterances: Array<{ text: string; timestamp: Date }>): string;
+  format(utterances: Array<{ text: string; timestamp: Date; attachments?: Array<{ path: string }> }>): string;
   pollMs?: number;
 }
 

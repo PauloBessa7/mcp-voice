@@ -5,7 +5,10 @@ import { AddressInfo } from 'net';
 import cors from 'cors';
 import { randomUUID} from 'crypto';
 import path from 'path';
+import fs from 'fs';
+import os from 'os';
 import { toSpokenText } from '../speakable.js';
+import { AttachmentStore, mountAttachments, formatUtteranceBody, type AttachmentInfo } from '../attachments.js';
 import { WaiterRegistry, mountWaitUtterance, isVoiceInfraToolCall, type WakeMode } from '../waiters.js';
 import { StatuslineStore, mountStatusline } from '../statusline.js';
 import { UsageTracker, applyStopResult, type MessageUsage, type VoiceCost } from '../usage.js';
@@ -24,6 +27,7 @@ interface Utterance {
   text: string;
   timestamp: Date;
   status: 'pending' | 'delivered' | 'responded';
+  attachments?: AttachmentInfo[];
 }
 
 // Conversation message type
@@ -37,6 +41,7 @@ interface ConversationMessage {
   usage?: MessageUsage;
   spokenText?: string;
   voiceCost?: VoiceCost;
+  attachments?: AttachmentInfo[];
   fallback?: boolean;
 }
 
@@ -45,12 +50,13 @@ class UtteranceQueue {
   utterances: Utterance[] = [];
   messages: ConversationMessage[] = []; // Full conversation history
 
-  add(text: string, timestamp?: Date): Utterance {
+  add(text: string, timestamp?: Date, attachments?: AttachmentInfo[]): Utterance {
     const utterance: Utterance = {
       id: randomUUID(),
       text: text.trim(),
       timestamp: timestamp || new Date(),
-      status: 'pending'
+      status: 'pending',
+      ...(attachments?.length ? { attachments } : {}),
     };
 
     this.utterances.push(utterance);
@@ -61,7 +67,8 @@ class UtteranceQueue {
       role: 'user',
       text: utterance.text,
       timestamp: utterance.timestamp,
-      status: utterance.status
+      status: utterance.status,
+      ...(attachments?.length ? { attachments } : {}),
     });
 
     return utterance;
@@ -214,6 +221,7 @@ export class TestServer {
   private whitelistTTL = 5000;
   public backgroundVoiceEnforcement = false;
   public sseEvents: Record<string, unknown>[] = [];
+  public attachmentStore = new AttachmentStore(fs.mkdtempSync(path.join(os.tmpdir(), 'voice-attach-')));
   public statuslineStore = new StatuslineStore((sessionId, snapshot) => {
     this.sseEvents.push({ type: 'statusline-update', sessionId, snapshot });
   });
@@ -395,15 +403,22 @@ export class TestServer {
     // POST /api/potential-utterances
     this.app.post('/api/potential-utterances', (req, res) => {
       const { text, timestamp } = req.body;
+      const attachmentIds: unknown[] = Array.isArray(req.body.attachments) ? req.body.attachments : [];
+      const attachments: AttachmentInfo[] = [];
+      for (const id of attachmentIds) {
+        const a = typeof id === 'string' ? this.attachmentStore.get(id) : null;
+        if (!a) { res.status(400).json({ error: 'Anexo não encontrado (pode ter expirado).' }); return; }
+        attachments.push(a);
+      }
 
-      if (!text || !text.trim()) {
+      if ((!text || !String(text).trim()) && attachments.length === 0) {
         res.status(400).json({ error: 'Text is required' });
         return;
       }
 
       const session = this.getActiveSessionOrFirst();
       const parsedTimestamp = timestamp ? new Date(timestamp) : undefined;
-      const utterance = session.queue.add(text, parsedTimestamp);
+      const utterance = session.queue.add(text || '', parsedTimestamp, attachments);
       res.json({
         success: true,
         utterance: {
@@ -411,6 +426,7 @@ export class TestServer {
           text: utterance.text,
           timestamp: utterance.timestamp,
           status: utterance.status,
+          ...(attachments.length ? { attachments } : {}),
         },
       });
     });
@@ -446,6 +462,7 @@ export class TestServer {
           status: m.status, // Only present for user messages
           terminalText: m.terminalText,
           usage: m.usage,
+          attachments: m.attachments,
           spokenText: m.spokenText,
           voiceCost: m.voiceCost,
           fallback: m.fallback,
@@ -811,10 +828,12 @@ export class TestServer {
       res.sendFile(path.join(publicDir, 'index.html'));
     });
 
+    mountAttachments(this.app, this.attachmentStore);
+
     mountWaitUtterance(this.app, {
       registry: this.waiterRegistry,
       getSession: (key, sessionId, agentId) => this.getOrCreateSession(key, sessionId, agentId, null),
-      format: (us) => `Assistant received voice input from the user (${us.length} utterance${us.length !== 1 ? 's' : ''}):\n\n${us.map(u => `"${u.text}"`).join('\n')}`,
+      format: (us) => `Assistant received voice input from the user (${us.length} utterance${us.length !== 1 ? 's' : ''}):\n\n${us.map(u => formatUtteranceBody(u)).join('\n')}`,
       pollMs: 10,
     });
 
@@ -964,6 +983,7 @@ export class TestServer {
    * Stop the server and clean up resources
    */
   async stop(): Promise<void> {
+    try { fs.rmSync(this.attachmentStore.dir, { recursive: true, force: true }); } catch { /* ignore */ }
     if (this.server) {
       return new Promise((resolve, reject) => {
         this.server!.close((err) => {
