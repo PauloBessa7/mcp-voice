@@ -242,22 +242,23 @@ class MessengerClient {
     }
 
     updateVoiceStateUI(state) {
+        if (this.micBtn) this.micBtn.dataset.voiceState = state;
         const waitingIndicator = document.getElementById('waitingIndicator');
         if (!waitingIndicator) return;
 
         const wasAtBottom = this.isUserNearBottom();
 
         if (state === 'listening') {
-            waitingIndicator.textContent = 'Claude is waiting...';
+            waitingIndicator.textContent = 'Claude está aguardando...';
             waitingIndicator.style.display = 'block';
         } else if (state === 'processing') {
-            waitingIndicator.textContent = 'Claude is processing...';
+            waitingIndicator.textContent = 'Claude está processando...';
             waitingIndicator.style.display = 'block';
         } else if (state === 'speaking') {
-            waitingIndicator.textContent = 'Claude is speaking...';
+            waitingIndicator.textContent = 'Claude está falando...';
             waitingIndicator.style.display = 'block';
         } else if (state === 'stopped') {
-            waitingIndicator.textContent = 'Claude\'s turn ended';
+            waitingIndicator.textContent = 'Turno do Claude encerrado';
             waitingIndicator.style.display = 'block';
         } else {
             waitingIndicator.style.display = 'none';
@@ -350,7 +351,7 @@ class MessengerClient {
         if (!this.sessionList) return;
 
         if (this.sessions.length === 0) {
-            this.sessionList.innerHTML = '<div style="padding: 16px; color: #999; font-size: 13px; text-align: center;">No sessions connected</div>';
+            this.sessionList.innerHTML = '<div class="session-empty">Nenhuma sessão conectada</div>';
             return;
         }
 
@@ -411,7 +412,7 @@ class MessengerClient {
     formatSessionLabel(sessionId) {
         if (sessionId === 'default') {
             const hasReal = this.sessions.some(s => s.sessionId !== 'default');
-            return hasReal ? 'Unattached' : 'Main Session';
+            return hasReal ? 'Sem vínculo' : 'Sessão principal';
         }
         // Truncate long session IDs
         if (sessionId.length > 16) return sessionId.substring(0, 8) + '...';
