@@ -1102,6 +1102,13 @@ function isSelectedKey(key: string): boolean {
 // This handles voice input arriving before the browser connects.
 // Once the browser connects, it takes over via 'select-session' WS message.
 function autoSelectIfNone(key: string): void {
+  // Primeira sessão real (agente principal) a registrar: traz o que ficou na fila do placeholder "default",
+  // mesmo que a seleção atual seja outra (ex.: página carregou antes do Claude e usou "default")
+  const [firstSid, firstAgent] = JSON.parse(key) as [string, string];
+  if (firstSid !== 'default' && firstAgent === 'main' &&
+    !Array.from(sessions.values()).some(x => x.sessionId !== 'default' && x.key !== key)) {
+    migrateDefaultSession(key, firstSid);
+  }
   if (selectedSessionKey === null) {
     selectedSessionKey = key;
     debugLog(`[Session] Auto-selected (first session): ${key}`);

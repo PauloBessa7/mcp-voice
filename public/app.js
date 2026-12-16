@@ -326,9 +326,15 @@ class MessengerClient {
             const data = await response.json();
             this.sessions = data.sessions || [];
             this.activeSessionKey = data.activeKey;
-            // Set initial selection to active key, but never override user's choice
-            if (!this.selectedSessionKey) {
-                this.selectedSessionKey = data.activeKey;
+            // Seleção inicial = sessão ativa; sai do placeholder "default" (ou de sessão que sumiu)
+            // assim que uma sessão real aparece, sem sobrescrever escolha deliberada de outra sessão real
+            const target = window.resolveSelectedSession(this.selectedSessionKey, this.sessions, data.activeKey);
+            if (target && target !== this.selectedSessionKey) {
+                if (this.selectedSessionKey) {
+                    this.switchActiveSession(target);
+                } else {
+                    this.selectedSessionKey = target;
+                }
             }
 
             // Button is always visible via CSS; hidden class is only added when sidebar is open

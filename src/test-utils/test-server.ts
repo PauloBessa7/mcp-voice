@@ -284,6 +284,20 @@ export class TestServer {
   }
 
   private autoSelectIfNone(key: string): void {
+    // Primeira sessão real (agente principal): traz a fila do placeholder "default"
+    const [firstSid, firstAgent] = JSON.parse(key) as [string, string];
+    if (firstSid !== 'default' && firstAgent === 'main' &&
+      !Array.from(this.sessions.values()).some(x => x.sessionId !== 'default' && x.key !== key)) {
+      const dk = JSON.stringify(['default', 'main']);
+      const ds = this.sessions.get(dk);
+      if (ds && (ds.queue.utterances.length > 0 || ds.queue.messages.length > 0)) {
+        const ns = this.getOrCreateSession(key, firstSid);
+        ns.queue.utterances.push(...ds.queue.utterances);
+        ns.queue.messages.push(...ds.queue.messages);
+        ds.queue.utterances = [];
+        ds.queue.messages = [];
+      }
+    }
     if (this.selectedSessionKey === null) {
       this.selectedSessionKey = key;
 
