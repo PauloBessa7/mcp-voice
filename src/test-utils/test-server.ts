@@ -8,6 +8,7 @@ import path from 'path';
 import fs from 'fs';
 import os from 'os';
 import { toSpokenText } from '../speakable.js';
+import { HookWatchdog } from '../hook-activity.js';
 import { CallState, mountCall } from '../call-state.js';
 import { buildSessionList, SessionsNotifier, sessionsSignature } from '../session-view.js';
 import { AttachmentStore, mountAttachments, formatUtteranceBody, type AttachmentInfo } from '../attachments.js';
@@ -232,6 +233,13 @@ export class TestServer {
   public waiterRegistry = new WaiterRegistry();
   public sessionCwds = new Map<string, string>();
   public sessionHookAt = new Map<string, number>();
+  public clock: () => number = () => Date.now();
+  /** Espelha o "pensando" do servidor: expira o hookActive sem hooks por 90 s. */
+  public hookActive = false;
+  public hookWatchdog = new HookWatchdog(() => {
+    this.hookActive = false;
+    this.sseEvents.push({ type: 'voice-state', state: 'inactive' });
+  }, 90_000, () => this.clock());
   public callState = new CallState((key, active, since) => {
     this.sseEvents.push({ type: 'call-status', sessionKey: key, active, since: since ? new Date(since).toISOString() : null });
     this.sessionsNotifier.check();
@@ -275,6 +283,7 @@ export class TestServer {
     const key = compositeKey(sessionId, agentId);
     if (typeof body?.cwd === 'string' && body.cwd) this.sessionCwds.set(key, body.cwd);
     this.sessionHookAt.set(key, Date.now());
+    this.hookWatchdog.touch(key);
     return { key, sessionId, agentId, agentType };
   }
 
@@ -961,6 +970,9 @@ export class TestServer {
         res.json({ decision: 'approve' });
         return;
       }
+
+      this.hookActive = true;
+      this.hookWatchdog.arm(key);
 
       // Check for pending utterances and dequeue
       const pendingUtterances = session.queue.utterances.filter(u => u.status === 'pending');

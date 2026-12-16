@@ -20,6 +20,7 @@ import { SpeechRecognizer } from './speech-recognition.js';
 import { WaiterRegistry, getWakeMode, mountWaitUtterance, isVoiceInfraToolCall, sessionLabel } from './waiters.js';
 import { StatuslineStore, mountStatusline } from './statusline.js';
 import { UsageTracker, applyStopResult, type MessageUsage, type VoiceCost } from './usage.js';
+import { HookWatchdog } from './hook-activity.js';
 import { CallState, mountCall } from './call-state.js';
 import { buildSessionList, SessionsNotifier, sessionsSignature } from './session-view.js';
 import { toSpokenText } from './speakable.js';
@@ -524,6 +525,12 @@ class ServerAudioState {
 }
 
 const serverAudioState = new ServerAudioState();
+// "Pensando" fantasma: sem nenhum hook da sessão por 90 s, hookActive é zerado (e o estado é transmitido)
+const hookWatchdog = new HookWatchdog((key) => {
+  debugLog(`[Hook] hookActive expirou para ${key}`);
+  serverAudioState.setHookActive(false);
+});
+hookWatchdog.start();
 
 // Centralized voice-active setter — updates both voicePreferences and ServerAudioState
 function setVoiceActive(active: boolean): void {
@@ -629,6 +636,7 @@ function cleanupSessions(): void {
   for (const [key, session] of sessions) {
     if (now - session.lastActivity.getTime() > SESSION_TTL_MS) {
       sessions.delete(key);
+      hookWatchdog.forget(key);
       setImmediate(() => sessionsNotifier.check());
       const wasActive = key === selectedSessionKey;
       if (wasActive) selectedSessionKey = null;
@@ -1157,6 +1165,7 @@ function parseHookRequest(req: Request): { key: string; sessionId: string; agent
   const session = getOrCreateSession(key, sessionId, agentId, agentType);
   if (typeof req.body?.cwd === 'string' && req.body.cwd) session.cwd = req.body.cwd;
   session.lastHookAt = new Date();
+  hookWatchdog.touch(key);
   setImmediate(() => sessionsNotifier.check());
   return { key, sessionId, agentId, session };
 }
@@ -1298,6 +1307,7 @@ app.post('/api/hooks/stop', async (req: Request, res: Response) => {
 
   // Signal that Claude is actively working while stop hook evaluates
   serverAudioState.setHookActive(true);
+  hookWatchdog.arm(key);
 
   const result = await handleHookRequest('stop', session);
 
@@ -1307,6 +1317,7 @@ app.post('/api/hooks/stop', async (req: Request, res: Response) => {
     // Clear hookActive silently to avoid intermediate 'inactive' broadcast,
     // then broadcast 'stopped' as the final state.
     serverAudioState.clearHookActiveSilent();
+    hookWatchdog.disarm(key);
     broadcastVoiceState('stopped');
   }
 
@@ -1348,6 +1359,7 @@ app.post('/api/hooks/post-tool', (req: Request, res: Response) => {
 
   // Signal that Claude is actively working (shows 'processing' in browser)
   serverAudioState.setHookActive(true);
+  hookWatchdog.arm(key);
 
   const result = handleHookRequest('post-tool', session, { ignoreToolUse: infra });
   res.json(result);
