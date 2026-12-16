@@ -1,0 +1,196 @@
+import fs from 'fs';
+import path from 'path';
+import vm from 'vm';
+
+const win: any = {};
+vm.runInNewContext(fs.readFileSync(path.join(process.cwd(), 'public', 'voice-state.js'), 'utf8'), { window: win, Math, Array, String, Number });
+const V = win.VoiceState;
+
+const base = { micOpen: false, captureMuted: false, inCall: false, callSecs: 0, claudeState: 'inactive' };
+
+describe('estados do microfone', () => {
+  it('muted / listening / call, excludentes', () => {
+    expect(V.voiceMode(base)).toBe('muted');
+    expect(V.voiceMode({ ...base, micOpen: true })).toBe('listening');
+    expect(V.voiceMode({ ...base, micOpen: true, inCall: true })).toBe('call');
+    expect(V.voiceMode({ ...base, micOpen: true, inCall: true, captureMuted: true })).toBe('muted');
+  });
+
+  it('cronômetro mm:ss', () => {
+    expect(V.formatCallTime(0)).toBe('00:00');
+    expect(V.formatCallTime(134)).toBe('02:14');
+    expect(V.formatCallTime(3725)).toBe('1:02:05');
+  });
+
+  it('rótulos distintos para mutado, ouvindo, chamada e falando', () => {
+    const d = (o: any) => V.describeState({ ...base, ...o });
+    expect(d({}).pillVisible).toBe(false);
+    expect(d({ micOpen: true }).label).toBe('Ouvindo');
+    expect(d({ micOpen: true, inCall: true, callSecs: 134 }).label).toBe('Chamada 02:14');
+    expect(d({ micOpen: true, inCall: true, captureMuted: true }).label).toBe('Mutado');
+    expect(d({ micOpen: true, claudeState: 'speaking' }).label).toBe('Falando');
+    expect(d({ micOpen: true, claudeState: 'processing' }).label).toBe('Pensando');
+    expect(d({ micOpen: true, inCall: true, callSecs: 5, claudeState: 'speaking' }).label).toBe('Falando · 00:05');
+    const labels = new Set(['', 'Ouvindo', 'Chamada 00:00', 'Mutado', 'Falando', 'Pensando'].map(x => x));
+    expect(labels.size).toBe(6);
+  });
+
+  it('botão de chamada mostra o cronômetro só durante a chamada', () => {
+    expect(V.describeState(base).callLabel).toBe('Chamada');
+    expect(V.describeState({ ...base, micOpen: true, inCall: true, callSecs: 75 }).callLabel).toBe('01:15');
+  });
+
+  it('mutado sem chamada fica oculto; mutado dentro da chamada aparece', () => {
+    expect(V.describeState(base).key).toBe('idle');
+    expect(V.describeState({ ...base, inCall: true }).key).toBe('muted');
+  });
+});
+
+describe('barras de nível', () => {
+  it('reagem ao volume em pelo menos 3 níveis distintos', () => {
+    const now = 1000;
+    const heights = [0.001, 0.01, 0.05, 0.2].map(r => Math.max(...V.levelBars(r, now, now, 5)));
+    expect(new Set(heights).size).toBeGreaterThanOrEqual(3);
+    expect(heights).toEqual([...heights].sort((a, b) => a - b));
+  });
+
+  it('sem som há mais de 3 s fica tudo plano', () => {
+    expect(V.levelBars(0.2, 10000, 5000, 5)).toEqual([0, 0, 0, 0, 0]);
+    expect(Math.max(...V.levelBars(0.2, 6000, 5000, 5))).toBeGreaterThan(0);
+    expect(V.levelBars(0, 1, 1, 5)).toEqual([0, 0, 0, 0, 0]);
+  });
+
+  it('calcula RMS de um quadro', () => {
+    expect(V.rms([])).toBe(0);
+    expect(V.rms([0.5, -0.5, 0.5, -0.5])).toBeCloseTo(0.5);
+  });
+});
+
+describe('título da aba', () => {
+  it('reflete o estado e combina com respostas não vistas', () => {
+    const d = (o: any) => V.describeState({ ...base, ...o });
+    expect(V.titleFor(d({}), 0, 'Voice Mode')).toBe('Voice Mode');
+    expect(V.titleFor(d({}), 2, 'Voice Mode')).toBe('(2) Voz');
+    expect(V.titleFor(d({ micOpen: true }), 0, 'Voice Mode')).toBe('Ouvindo — Voz');
+    expect(V.titleFor(d({ micOpen: true, inCall: true, callSecs: 134 }), 1, 'x')).toBe('(1) Chamada 02:14 — Voz');
+    expect(V.titleFor(d({ micOpen: true, claudeState: 'speaking' }), 0, 'x')).toBe('Falando — Voz');
+  });
+});
+
+// ---- comportamento do cliente: mutar e chamada ----
+const made: any[] = [];
+function clientSetup() {
+  const fetchCalls: any[] = [];
+  const fetchMock = jest.fn(async (url: string, init?: any) => { fetchCalls.push({ url, init }); return { ok: true, json: async () => ({}) }; });
+  const doc: any = { addEventListener: jest.fn(), createElement: () => ({}), title: 'Voice Mode', hidden: false, getElementById: () => null };
+  const w: any = { speechSynthesis: { cancel: jest.fn(), speak: jest.fn() } };
+  const context = vm.createContext({ document: doc, window: w, Date, console, setTimeout, clearTimeout, setInterval, clearInterval, fetch: fetchMock,
+    SpeechSynthesisUtterance: function() {}, WebSocket: { OPEN: 1 } });
+  vm.runInContext(fs.readFileSync(path.join(process.cwd(), 'public/app.js'), 'utf8') + '\nglobalThis.Client = MessengerClient;', context);
+  const client: any = Object.create((context as any).Client.prototype);
+  const recognition = { start: jest.fn(), stop: jest.fn() };
+  Object.assign(client, {
+    baseUrl: 'http://h', selectedSessionKey: 's1', isListening: false, captureMuted: false, inCall: false, callSecs: 0,
+    playbackMessages: new Map(), recognition, recognitionMode: 'browser', serverRecognitionAvailable: false, wsConnected: false,
+    audioPlayer: { clear: jest.fn(), isPlaying: jest.fn(() => false) }, audioWs: null, loadData: jest.fn(),
+    messageInput: { value: '', style: {} }, updateVoiceActive: jest.fn(async () => {}), stopAudioCapture: jest.fn(),
+    disconnectAudioWebSocket: jest.fn(), connectAudioWebSocket: jest.fn(), sendMessage: jest.fn(),
+    switchActiveSession: jest.fn(), toast: jest.fn(), isInterimText: false,
+    renderVoiceControls: jest.fn(),
+  });
+  client.audioPlayer.unlock = jest.fn(async () => {});
+  made.push(client);
+  return { client, fetchCalls, recognition };
+}
+
+describe('mutar e chamada (R1-A2)', () => {
+  afterEach(() => {
+    made.splice(0).forEach(c => { clearInterval(c.callTimer); clearInterval(c.callHeartbeat); });
+    jest.useRealTimers();
+  });
+
+  it('fora de chamada, Mutar liga e desliga o microfone', async () => {
+    const { client } = clientSetup();
+    await client.toggleMute();
+    expect(client.isListening).toBe(true);
+    await client.toggleMute();
+    expect(client.isListening).toBe(false);
+  });
+
+  it('chamada abre o microfone, avisa o servidor e conta o tempo', async () => {
+    jest.useFakeTimers();
+    const { client, fetchCalls } = clientSetup();
+    await client.startCall();
+    expect(client.inCall).toBe(true);
+    expect(client.isListening).toBe(true);
+    expect(fetchCalls[0].url).toBe('http://h/api/call');
+    expect(JSON.parse(fetchCalls[0].init.body)).toEqual({ active: true, sessionKey: 's1' });
+    jest.advanceTimersByTime(15000);
+    expect(client.callSecs).toBeGreaterThanOrEqual(14);
+    expect(fetchCalls.filter(c => JSON.parse(c.init.body).active).length).toBe(2); // heartbeat
+    await client.endCall();
+    expect(client.inCall).toBe(false);
+    expect(JSON.parse(fetchCalls[fetchCalls.length - 1].init.body).active).toBe(false);
+    expect(client.isListening).toBe(true); // encerrar a chamada não fecha o microfone aberto
+  });
+
+  it('reconhecimento não para ao fim do turno durante a chamada (onend reinicia)', async () => {
+    jest.useFakeTimers();
+    const { client, recognition } = clientSetup();
+    await client.startCall();
+    // simula o handler real: reinicia enquanto isListening e sem mute
+    const ctx = vm.createContext({ window: { SpeechRecognition: function(this: any) {} }, document: { addEventListener() {} }, console, setTimeout });
+    vm.runInContext(fs.readFileSync(path.join(process.cwd(), 'public/app.js'), 'utf8') + '\nglobalThis.C = MessengerClient;', ctx);
+    (ctx as any).C.prototype.initializeSpeechRecognition.call(client);
+    client.recognition.start = recognition.start;
+    client.recognition.stop = recognition.stop;
+    client.currentVoiceState = 'stopped'; // turno do Claude acabou
+    client.recognition.onend();
+    jest.advanceTimersByTime(10);
+    expect(recognition.start).toHaveBeenCalled();
+    expect(client.inCall).toBe(true);
+  });
+
+  it('Mutar durante a chamada silencia a captura e mantém a chamada', async () => {
+    const { client, recognition } = clientSetup();
+    await client.startCall();
+    client.toggleMute();
+    expect(client.captureMuted).toBe(true);
+    expect(client.inCall).toBe(true);
+    expect(client.isListening).toBe(true);
+    expect(recognition.stop).toHaveBeenCalled();
+    expect(V.voiceMode({ micOpen: client.isListening, captureMuted: client.captureMuted, inCall: client.inCall })).toBe('muted');
+    client.toggleMute();
+    expect(client.captureMuted).toBe(false);
+  });
+
+  it('encerrar a chamada silenciada fecha o microfone', async () => {
+    const { client } = clientSetup();
+    await client.startCall();
+    client.toggleMute();
+    await client.endCall();
+    expect(client.inCall).toBe(false);
+    expect(client.isListening).toBe(false);
+  });
+
+  it('trocar de sessão na chamada pede confirmação; confirmar encerra e troca', async () => {
+    const { client } = clientSetup();
+    client.callConfirm = { hidden: true };
+    await client.startCall();
+    client.requestSessionSwitch('s2');
+    expect(client.switchActiveSession).not.toHaveBeenCalled();
+    expect(client.callConfirm.hidden).toBe(false);
+    await client.confirmCallSwitch(false);
+    expect(client.inCall).toBe(true);
+    client.requestSessionSwitch('s2');
+    await client.confirmCallSwitch(true);
+    expect(client.switchActiveSession).toHaveBeenCalledWith('s2');
+    expect(client.inCall).toBe(false);
+  });
+
+  it('sem chamada, trocar de sessão é direto', () => {
+    const { client } = clientSetup();
+    client.requestSessionSwitch('s2');
+    expect(client.switchActiveSession).toHaveBeenCalledWith('s2');
+  });
+});

@@ -103,7 +103,11 @@ class MessengerClient {
 
         // Text input elements
         this.messageInput = document.getElementById('messageInput');
-        this.micBtn = document.getElementById('micBtn');
+        this.muteBtn = document.getElementById('muteBtn');
+        this.callBtn = document.getElementById('callBtn');
+        this.voiceControls = document.getElementById('voiceControls');
+        this.micBtn = this.muteBtn; // compat: dataset.voiceState
+        this.callConfirm = document.getElementById('callConfirm');
 
         // Recognition mode
         this.recognitionModeSelect = document.getElementById('recognitionModeSelect');
@@ -144,7 +148,12 @@ class MessengerClient {
         // State
         this.recognitionMode = 'server'; // 'server' or 'browser'
         this.serverRecognitionAvailable = false; // set from server check
-        this.isListening = false;
+        this.isListening = false;        // microfone aberto (sessão de voz ativa)
+        this.captureMuted = false;       // mutado dentro da chamada (a chamada segue)
+        this.inCall = false;
+        this.callStartedAt = 0;
+        this.callSecs = 0;
+        this.pendingSwitchKey = null;
         this.isInterimText = false;
         this.debug = localStorage.getItem('voiceHooksDebug') === 'true';
 
@@ -198,6 +207,7 @@ class MessengerClient {
 
         // Initialize
         this.hydrateIcons();
+        this.renderVoiceControls();
         this.initializeTheme();
         this.initializeShortcuts();
         this.initializeAttachments();
@@ -246,6 +256,12 @@ class MessengerClient {
                     this.stopReplyPlayback();
                 } else if (data.type === 'waitStatus') {
                     this.handleWaitStatus(data.isWaiting);
+                } else if (data.type === 'call-status') {
+                    // chamada expirou no servidor (sem heartbeat): encerra aqui também
+                    if (this.inCall && !data.active && data.sessionKey === this.selectedSessionKey) {
+                        this.endCall();
+                        this.toast('A chamada foi encerrada pelo servidor.', 'warn');
+                    }
                 } else if (data.type === 'sessions-changed') {
                     this.loadSessions();
                 } else if (data.type === 'waiter-status') {
@@ -282,25 +298,137 @@ class MessengerClient {
     }
 
     updateVoiceStateUI(state) {
-        if (this.micBtn) this.micBtn.dataset.voiceState = state;
         this.renderPill(state);
     }
 
-    // Pílula flutuante: nunca ocupa espaço no fluxo; só opacidade muda.
+    // Pílula flutuante + botões de voz: nunca ocupam espaço no fluxo; só cor/opacidade mudam.
     renderPill(state) {
+        if (state) this.currentVoiceState = state;
+        this.renderVoiceControls();
+    }
+
+    voiceModel() {
+        return window.VoiceState.describeState({
+            micOpen: this.isListening, captureMuted: this.captureMuted, inCall: this.inCall,
+            callSecs: this.callSecs, claudeState: this.currentVoiceState,
+        });
+    }
+
+    renderVoiceControls() {
+        if (!window.VoiceState || !this.muteBtn) return;
+        const m = this.voiceModel();
+        const Icons = window.Icons;
+        const set = (btn, icon, label) => {
+            const ic = btn.querySelector('.vb-ic');
+            const key = icon;
+            if (Icons && ic.dataset.icon !== key) { ic.innerHTML = Icons.icon(icon, 18); ic.dataset.icon = key; }
+            btn.querySelector('.vb-label').textContent = label;
+        };
+        if (this.voiceControls) this.voiceControls.dataset.state = m.mode;
+        this.muteBtn.dataset.voiceState = this.currentVoiceState;
+        this.muteBtn.setAttribute('aria-pressed', String(m.mode === 'muted'));
+        set(this.muteBtn, m.mode === 'muted' ? 'micOff' : 'mic', m.muteLabel);
+        const muteTip = m.mode === 'muted'
+            ? (this.inCall ? 'Reativar microfone (a chamada continua) (⌘⇧M)' : 'Ativar microfone (⌘⇧M)')
+            : (this.inCall ? 'Mutar microfone — a chamada continua (⌘⇧M)' : 'Mutar microfone (⌘⇧M)');
+        this.tip(this.muteBtn, muteTip);
+        this.callBtn.dataset.active = String(this.inCall);
+        set(this.callBtn, this.inCall ? 'phoneOff' : 'phone', m.callLabel);
+        this.tip(this.callBtn, this.inCall ? `Encerrar chamada (${window.VoiceState.formatCallTime(this.callSecs)})` : 'Iniciar chamada: conversa contínua nos dois sentidos');
+
         const pill = this.statusPill;
-        if (!pill) return;
-        const labels = { listening: 'ouvindo', processing: 'pensando', speaking: 'falando', stopped: 'turno encerrado' };
-        state = state || this.currentVoiceState;
-        const visible = !!labels[state];
-        if (visible) {
-            pill.dataset.state = state;
-            if (this.statusPillText) this.statusPillText.textContent = labels[state];
+        if (pill) {
+            pill.dataset.state = m.key;
+            if (this.statusPillText && m.label) this.statusPillText.textContent = m.label;
+            pill.classList.toggle('visible', m.pillVisible);
+            const canStop = this.currentVoiceState === 'speaking' || this.isSpeaking();
+            pill.classList.toggle('can-stop', canStop);
+            if (this.stopSpeechBtn) this.stopSpeechBtn.disabled = !canStop;
         }
-        pill.classList.toggle('visible', visible);
-        const canStop = state === 'speaking' || this.isSpeaking();
-        pill.classList.toggle('can-stop', canStop);
-        if (this.stopSpeechBtn) this.stopSpeechBtn.disabled = !canStop;
+        if (this.headerState) this.headerState.textContent = m.label ? '· ' + m.label : '';
+    }
+
+    // ---------- Mutar e chamada bilateral ----------
+    // Fora de chamada, Mutar liga/desliga o microfone. Dentro da chamada, só silencia a captura.
+    toggleMute() {
+        if (this.inCall && this.isListening) { this.setCaptureMuted(!this.captureMuted); return; }
+        this.toggleVoiceDictation();
+    }
+
+    setCaptureMuted(muted) {
+        this.captureMuted = !!muted; // o próximo quadro de áudio já não é enviado (<200 ms)
+        if (this.recognition && !this.useServerRecognition) {
+            try { if (muted) this.recognition.stop(); else this.recognition.start(); } catch (e) { /* já no estado pedido */ }
+        }
+        this.renderVoiceControls();
+    }
+
+    async toggleCall() {
+        if (this.inCall) await this.endCall(); else await this.startCall();
+    }
+
+    async startCall() {
+        if (this.inCall) return;
+        if (!this.isListening) await this.startVoiceDictation();
+        if (!this.isListening) return; // microfone não abriu
+        this.captureMuted = false;
+        this.inCall = true;
+        this.callStartedAt = Date.now();
+        this.callSecs = 0;
+        this.callTimer = setInterval(() => {
+            this.callSecs = Math.floor((Date.now() - this.callStartedAt) / 1000);
+            this.renderVoiceControls();
+        }, 1000);
+        this.callHeartbeat = setInterval(() => this.postCall(true), 15000);
+        this.postCall(true);
+        this.renderVoiceControls();
+    }
+
+    // Sai do modo chamada. Com o microfone silenciado, encerrar fecha o microfone também.
+    async endCall() {
+        if (!this.inCall) return;
+        const wasMuted = this.captureMuted;
+        this.resetCallState();
+        if (wasMuted) await this.stopVoiceDictation();
+        this.renderVoiceControls();
+    }
+
+    resetCallState() {
+        if (!this.inCall) return;
+        this.inCall = false;
+        this.captureMuted = false;
+        clearInterval(this.callTimer);
+        clearInterval(this.callHeartbeat);
+        this.callSecs = 0;
+        this.postCall(false);
+    }
+
+    // Aviso ao servidor (R1-T2): melhor esforço; sem o endpoint a chamada funciona só na página.
+    postCall(active) {
+        if (typeof fetch !== 'function') return;
+        fetch(`${this.baseUrl}/api/call`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ active, sessionKey: this.selectedSessionKey }),
+        }).catch(() => {});
+    }
+
+    // Trocar de sessão durante a chamada pede confirmação inline.
+    requestSessionSwitch(key) {
+        if (!this.inCall) { this.switchActiveSession(key); return; }
+        this.pendingSwitchKey = key;
+        if (this.callConfirm) this.callConfirm.hidden = false;
+    }
+
+    async confirmCallSwitch(yes) {
+        const key = this.pendingSwitchKey;
+        this.pendingSwitchKey = null;
+        if (this.callConfirm) this.callConfirm.hidden = true;
+        if (!yes || !key) return;
+        const muted = this.captureMuted;
+        this.resetCallState();
+        if (muted) await this.stopVoiceDictation();
+        this.switchActiveSession(key);
+        this.renderVoiceControls();
     }
 
     isSpeaking() {
@@ -331,7 +459,7 @@ class MessengerClient {
         const Icons = window.Icons;
         const defaults = {
             sidebarOpenBtn: 'Abrir sessões', sidebarToggleBtn: 'Recolher sessões (⌘B)', settingsToggleHeader: 'Configurações', themeBtn: 'Alternar tema claro/escuro',
-            micBtn: 'Microfone (⌘⇧M)', testTTSBtn: 'Testar voz', stopSpeechBtn: 'Parar a fala (Esc)', usageBtn: 'Consumo (⌘.)',
+testTTSBtn: 'Testar voz', stopSpeechBtn: 'Parar a fala (Esc)', usageBtn: 'Consumo (⌘.)',
             attachBtn: 'Anexar arquivo (ou cole / arraste)',
         };
         document.querySelectorAll('[data-icon]').forEach((el) => {
@@ -391,7 +519,7 @@ class MessengerClient {
     }
 
     runShortcut(action) {
-        if (action === 'toggle-mic') this.toggleVoiceDictation();
+        if (action === 'toggle-mic') this.toggleMute();
         else if (action === 'stop-speech') this.stopSpeech();
         else if (action === 'focus-input') { this.messageInput.focus(); }
         else if (action === 'toggle-sidebar') this.toggleSidebar();
@@ -399,7 +527,7 @@ class MessengerClient {
         else if (action === 'prev-session' || action === 'next-session') {
             const keys = this.visibleMainSessions().map(s => s.key);
             const next = window.Shortcuts.adjacentSession(keys, this.selectedSessionKey, action === 'next-session' ? 1 : -1);
-            if (next && next !== this.selectedSessionKey) this.switchActiveSession(next);
+            if (next && next !== this.selectedSessionKey) this.requestSessionSwitch(next);
         }
     }
 
@@ -539,7 +667,7 @@ class MessengerClient {
                 const item = e.target.closest('.session-item');
                 if (!item) return;
                 const key = item.dataset.sessionKey;
-                if (key && key !== this.selectedSessionKey) this.switchActiveSession(key);
+                if (key && key !== this.selectedSessionKey) this.requestSessionSwitch(key);
                 if (this.isNarrow) this.toggleSidebar(false);
             });
             // ↑/↓/Home/End movem o foco; Enter/Espaço selecionam
@@ -818,7 +946,10 @@ class MessengerClient {
         this.messageInput.addEventListener('input', () => this.autoGrowTextarea());
 
         // Microphone button
-        this.micBtn.addEventListener('click', () => this.toggleVoiceDictation());
+        this.muteBtn.addEventListener('click', () => this.toggleMute());
+        this.callBtn.addEventListener('click', () => this.toggleCall());
+        document.getElementById('callConfirmYes').addEventListener('click', () => this.confirmCallSwitch(true));
+        document.getElementById('callConfirmNo').addEventListener('click', () => this.confirmCallSwitch(false));
 
         // Recognition mode selector
         if (this.recognitionModeSelect) {
@@ -1329,7 +1460,8 @@ class MessengerClient {
             }
 
             this.isListening = true;
-            this.micBtn.classList.add('listening');
+            this.captureMuted = false;
+            this.renderVoiceControls();
 
             // Unlock AudioPlayer on user gesture (iOS Safari requirement)
             await this.audioPlayer.unlock();
@@ -1352,10 +1484,11 @@ class MessengerClient {
 
     async stopVoiceDictation() {
         this.isListening = false;
+        this.resetCallState(); // fechar o microfone encerra a chamada
         if (this.recognition) {
             this.recognition.stop();
         }
-        this.micBtn.classList.remove('listening');
+        this.renderVoiceControls();
 
         // Send any accumulated text in the input (from browser recognition)
         const text = this.messageInput.value.trim();
@@ -1390,7 +1523,7 @@ class MessengerClient {
 
         this.recognition.onresult = (event) => {
             // Skip browser recognition results when using server recognition
-            if (this.useServerRecognition) return;
+            if (this.useServerRecognition || this.captureMuted) return;
             if (Array.from(event.results).slice(event.resultIndex).some(r => r[0].transcript.trim())) this.noteUserSpeech();
             this.recognitionRetryDelay = 0;
 
@@ -1433,10 +1566,10 @@ class MessengerClient {
 
         this.recognition.onend = () => {
             // Only restart browser recognition if listening and not using server
-            if (!this.isListening || this.useServerRecognition) return;
+            if (!this.isListening || this.useServerRecognition || this.captureMuted) return;
             const delay = this.recognitionRetryDelay || 0;
             setTimeout(() => {
-                if (!this.isListening || this.useServerRecognition) return;
+                if (!this.isListening || this.useServerRecognition || this.captureMuted) return;
                 try {
                     this.recognition.start();
                 } catch (e) {
@@ -1841,7 +1974,7 @@ class MessengerClient {
 
             this.audioWorkletNode = new AudioWorkletNode(this.audioContext, 'audio-capture-processor');
             this.audioWorkletNode.port.onmessage = (e) => {
-                if (e.data.type === 'audio-frame' && this.audioWs && this.audioWs.readyState === WebSocket.OPEN && !this._micMuted) {
+                if (e.data.type === 'audio-frame' && this.audioWs && this.audioWs.readyState === WebSocket.OPEN && !this._micMuted && !this.captureMuted) {
                     // Convert Float32 [-1,1] to Int16 PCM
                     const float32 = e.data.frame;
                     const pcm16 = new Int16Array(float32.length);
