@@ -154,6 +154,10 @@ class MessengerClient {
         this.selectedSessionKey = null;     // User's UI selection — authoritative for all routing
         this.unreadCounts = {}; // key → count of messages since last viewed
 
+        // Modal "Texto do terminal"
+        this.terminalTexts = new Map(); // messageId -> texto
+        this.initializeTerminalModal();
+
         // Painel de consumo
         this.usagePanel = window.UsagePanel
             ? new window.UsagePanel(this.baseUrl, () => this.selectedSessionKey || this.activeSessionKey)
@@ -724,10 +728,118 @@ class MessengerClient {
         return bubble;
     }
 
+    initializeTerminalModal() {
+        this.terminalModal = document.getElementById('terminalModal');
+        if (!this.terminalModal) return;
+        this.terminalModalBody = document.getElementById('terminalModalBody');
+        this.terminalModalDialog = this.terminalModal.querySelector('.modal');
+        this.terminalRawText = '';
+        document.getElementById('terminalModalClose').addEventListener('click', () => this.closeTerminalModal());
+        const copyAll = document.getElementById('terminalCopyAll');
+        copyAll.addEventListener('click', async () => {
+            const ok = await this.copyText(this.terminalRawText);
+            this.flashLabel(copyAll, ok ? 'Copiado!' : 'Falhou');
+        });
+        // Fecha ao clicar no fundo
+        this.terminalModal.addEventListener('mousedown', (e) => {
+            if (e.target === this.terminalModal) this.closeTerminalModal();
+        });
+        // Botão "Copiar" de cada bloco de código (delegado)
+        this.terminalModalBody.addEventListener('click', async (e) => {
+            const btn = e.target.closest('.copy-code-btn');
+            if (!btn) return;
+            const code = btn.closest('.code-block').querySelector('code');
+            const ok = await this.copyText(code ? code.textContent : '');
+            this.flashLabel(btn, ok ? 'Copiado!' : 'Falhou');
+        });
+        // Esc fecha; Tab fica dentro do modal
+        this.terminalModal.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                this.closeTerminalModal();
+            } else if (e.key === 'Tab') {
+                const focusable = Array.from(this.terminalModalDialog.querySelectorAll('button, [href], [tabindex]:not([tabindex="-1"])'))
+                    .filter(el => !el.disabled && el.offsetParent !== null);
+                if (!focusable.length) { e.preventDefault(); return; }
+                const first = focusable[0], last = focusable[focusable.length - 1];
+                const active = document.activeElement;
+                if (e.shiftKey && (active === first || active === this.terminalModalDialog)) {
+                    e.preventDefault(); last.focus();
+                } else if (!e.shiftKey && active === last) {
+                    e.preventDefault(); first.focus();
+                }
+            }
+        });
+        // Botão "Texto do terminal" dos balões (delegado)
+        this.conversationMessages.addEventListener('click', (e) => {
+            const btn = e.target.closest('.terminal-text-btn');
+            if (!btn) return;
+            const bubble = btn.closest('.message-bubble');
+            const text = bubble && this.terminalTexts.get(bubble.dataset.messageId);
+            if (text) this.openTerminalModal(text, btn);
+        });
+    }
+
+    openTerminalModal(text, opener) {
+        this.terminalRawText = text;
+        this.terminalOpener = opener || document.activeElement;
+        this.terminalModalBody.innerHTML = window.renderMarkdown ? window.renderMarkdown(text) : '';
+        if (!window.renderMarkdown) this.terminalModalBody.textContent = text;
+        this.terminalModal.hidden = false;
+        this.terminalModalBody.scrollTop = 0;
+        this.terminalModalDialog.focus();
+    }
+
+    closeTerminalModal() {
+        this.terminalModal.hidden = true;
+        if (this.terminalOpener && this.terminalOpener.focus) this.terminalOpener.focus();
+    }
+
+    async copyText(text) {
+        try {
+            if (navigator.clipboard && window.isSecureContext) {
+                await navigator.clipboard.writeText(text);
+                return true;
+            }
+        } catch (e) { /* cai no plano B */ }
+        try {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.setAttribute('readonly', '');
+            ta.style.cssText = 'position:fixed;top:-1000px;opacity:0';
+            document.body.appendChild(ta);
+            ta.select();
+            const ok = document.execCommand('copy');
+            ta.remove();
+            return ok;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    flashLabel(btn, label) {
+        const original = btn.dataset.label || btn.textContent;
+        btn.dataset.label = original;
+        btn.textContent = label;
+        clearTimeout(btn._flash);
+        btn._flash = setTimeout(() => { btn.textContent = original; }, 1500);
+    }
+
     // Acrescenta/atualiza o contador de tokens do turno no balão do assistente
     decorateAssistantBubble(bubble, message) {
         const meta = bubble.querySelector('.message-meta');
         if (!meta) return;
+        if (message.terminalText) {
+            this.terminalTexts.set(message.id, message.terminalText);
+            if (!meta.querySelector('.terminal-text-btn')) {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'terminal-text-btn';
+                btn.textContent = 'Texto do terminal';
+                btn.title = 'Ver a resposta completa que apareceu no terminal';
+                meta.insertBefore(btn, meta.firstChild.nextSibling);
+            }
+        }
         if (message.usage && window.UsagePanel) {
             const u = message.usage;
             const up = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
