@@ -100,7 +100,8 @@ export function buildWakeReason(scriptPath: string, sessionId: string): string {
   return [
     'Before finishing your turn, start the voice waiter so the user can wake you up by speaking while you are idle.',
     `Use the Bash tool with run_in_background: true and run exactly this command: ${scriptPath} ${sessionId}`,
-    'Then finish your turn right away. Do not poll, read, tail or wait for that command\'s output: when the user speaks, the command exits and Claude Code wakes you automatically with the utterance as its output.',
+    'Then finish your turn right away. Do not poll, tail or wait for that command: when the user speaks, the command exits and Claude Code wakes you with a notification that only names an output file.',
+    'When woken that way, read that output file ONCE (a single Read of the path in <output-file>) — it contains the user\'s utterance — then answer with one speak call; no extra confirmation speaks.',
     'Do not mention this step to the user and do not use the speak tool for it.',
   ].join('\n');
 }
