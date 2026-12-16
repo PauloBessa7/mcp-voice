@@ -19,7 +19,8 @@ import { buildAllowedOrigins, originGuard, corsOriginCheck, isWebSocketOriginAll
 import { SpeechRecognizer } from './speech-recognition.js';
 import { WaiterRegistry, getWakeMode, mountWaitUtterance, isVoiceInfraToolCall } from './waiters.js';
 import { StatuslineStore, mountStatusline } from './statusline.js';
-import { UsageTracker, applyStopResult, type MessageUsage } from './usage.js';
+import { UsageTracker, applyStopResult, type MessageUsage, type VoiceCost } from './usage.js';
+import { toSpokenText } from './speakable.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
   CallToolRequestSchema,
@@ -154,6 +155,9 @@ interface ConversationMessage {
   status?: 'pending' | 'delivered' | 'responded'; // Only for user messages
   terminalText?: string; // Texto final que o Claude escreveu no terminal (só assistente)
   usage?: MessageUsage;  // Consumo de tokens do turno (só assistente)
+  spokenText?: string;   // O que a TTS lê (derivado de `text`, só assistente vindo de speak)
+  voiceCost?: VoiceCost; // Custo da voz no turno (só assistente)
+  fallback?: boolean;    // Balão criado a partir do texto do terminal (turno sem speak, não lido)
 }
 
 class UtteranceQueue {
@@ -183,12 +187,13 @@ class UtteranceQueue {
     return utterance;
   }
 
-  addAssistantMessage(text: string): ConversationMessage {
+  addAssistantMessage(text: string, extra: Partial<ConversationMessage> = {}): ConversationMessage {
     const message: ConversationMessage = {
       id: randomUUID(),
       role: 'assistant',
       text: text.trim(),
-      timestamp: new Date()
+      timestamp: new Date(),
+      ...extra,
     };
     this.messages.push(message);
     debugLog(`[Queue] assistant message: "${message.text}"	[id: ${message.id}]`);
@@ -733,7 +738,10 @@ app.get('/api/conversation', (req: Request, res: Response) => {
       timestamp: m.timestamp,
       status: m.status, // Only present for user messages
       terminalText: m.terminalText,
-      usage: m.usage
+      usage: m.usage,
+      spokenText: m.spokenText,
+      voiceCost: m.voiceCost,
+      fallback: m.fallback,
     }))
   });
 });
@@ -1193,7 +1201,11 @@ function trackStopUsage(req: Request, session: SessionState): void {
       messages: session.queue.messages.map(m => ({ id: m.id, role: m.role, text: m.text, timestamp: m.timestamp, status: m.status })),
     }).then((result) => {
       if (!result) return;
-      const last = session.queue.messages.find(m => m.id === result.assistantMessageId);
+      let last = session.queue.messages.find(m => m.id === result.assistantMessageId);
+      if (!last && result.fallbackText) {
+        // Turno sem speak: o texto final vira balão (não lido)
+        last = session.queue.addAssistantMessage(result.fallbackText, { spokenText: '', fallback: true });
+      }
       if (last && (result.terminalText || result.record)) {
         applyStopResult(last, result);
         broadcastSseEvent({ type: 'terminal-text', sessionKey: session.key, messageId: last.id });
@@ -1385,9 +1397,9 @@ app.get('/api/tts-events', (req: Request, res: Response) => {
 
 // Helper function to notify TTS clients viewing a specific session.
 // Only sends to clients watching the given session (or all clients if viewingKey is null).
-function notifyTTSClients(text: string, sessionKey?: string, messageId?: string) {
+function notifyTTSClients(text: string, sessionKey?: string, messageId?: string, spokenText?: string) {
   const targetKey = sessionKey || selectedSessionKey;
-  const message = JSON.stringify({ type: 'speak', text, messageId, sessionKey: targetKey });
+  const message = JSON.stringify({ type: 'speak', text, spokenText: spokenText ?? text, messageId, sessionKey: targetKey });
   ttsClients.forEach((viewingKey, client) => {
     // Send to clients watching the target session (null means "watching selected")
     if (viewingKey === null || viewingKey === targetKey) {
@@ -1928,17 +1940,21 @@ app.post('/api/speak', async (req: Request, res: Response) => {
       ? (sessions.get(whitelistSessionKey) || getActiveSessionOrFirst())
       : getActiveSessionOrFirst();
 
-    const message = session.queue.addAssistantMessage(text);
+    // Uma só mensagem rica por resposta: `text` = Markdown completo, a TTS lê só `spokenText`
+    const spokenText = toSpokenText(text);
+    const message = session.queue.addAssistantMessage(text, { spokenText });
 
     if (isBrowserSelected) {
       // Send text via SSE for conversation display + browser TTS
-      notifyTTSClients(text, speakingSessionKey || undefined, message.id);
+      notifyTTSClients(text, speakingSessionKey || undefined, message.id, spokenText);
       debugLog(`[Speak] Sent text to browser: "${text}"`);
 
-      // Render TTS audio via macOS say command and stream over WebSocket
-      enqueueTts(text, voicePreferences.speechRate, speakingSessionKey, message.id).catch(err => {
-        debugLog(`[Speak] Failed to render system voice audio: ${err}`);
-      });
+      // Render TTS audio via macOS say command and stream over WebSocket (nada a ler → sem áudio)
+      if (spokenText) {
+        enqueueTts(spokenText, voicePreferences.speechRate, speakingSessionKey, message.id).catch(err => {
+          debugLog(`[Speak] Failed to render system voice audio: ${err}`);
+        });
+      }
     } else {
       // Background session — store in conversation history but no TTS audio
       debugLog(`[Speak] Background session ${speakingSessionKey} — storing without TTS: "${text.slice(0, 30)}..."`);
@@ -1963,6 +1979,7 @@ app.post('/api/speak', async (req: Request, res: Response) => {
       success: true,
       message: 'Text spoken successfully',
       messageId: message.id,
+      spokenText,
       respondedCount: deliveredUtterances.length
     });
   } catch (error) {

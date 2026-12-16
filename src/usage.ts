@@ -15,6 +15,19 @@ export interface TurnBreakdown {
 
 export const estimateTokens = (text: string): number => Math.ceil(text.length / 4);
 
+/** Custo do mecanismo de voz num turno (chamadas de ferramenta que só existem por causa da voz). */
+export interface VoiceStats {
+  speakCalls: number;      // speak "normais"
+  waiterLaunches: number;  // Bash wait-voice.sh
+  outputReads: number;     // leitura da saída do waiter
+  forcedSpeaks: number;    // speak logo após um bloqueio "must speak"
+  totalCalls: number;
+  voiceTokens: number;     // estimativa: cota dos tokens das chamadas ao modelo que emitiram chamadas de voz
+  typedCalls: number;      // linha de base de um turno digitado (constante)
+}
+
+export const TYPED_CALLS_BASELINE = 1;
+
 export interface UsageRecord extends TurnBreakdown {
   id: string;
   timestamp: string;
@@ -37,6 +50,7 @@ export interface UsageRecord extends TurnBreakdown {
   fiveHourPctAtStop: number | null;
   fiveHourPctDelta: number | null;
   fiveHourResetsAt: number | null;
+  voice?: VoiceStats;
 }
 
 export interface TurnSummary {
@@ -194,6 +208,89 @@ export function summarizeTurn(entries: TranscriptEntry[]): TurnSummary {
   return s;
 }
 
+const FORCE_RE = /must speak after using tools|must use the speak tool to provide a response/i;
+const OUTPUT_FILE_RE = /\/tasks\/[^/\s]+\.output\b/;
+
+export type VoiceCallKind = 'speak' | 'launch' | 'read' | 'forced' | null;
+
+export function classifyVoiceToolUse(b: any, forced: boolean): VoiceCallKind {
+  const name = typeof b?.name === 'string' ? b.name : '';
+  const input = b?.input || {};
+  if (/speak$/.test(name)) return forced ? 'forced' : 'speak';
+  if (name === 'Bash') {
+    const cmd = typeof input.command === 'string' ? input.command : '';
+    if (cmd.includes('wait-voice.sh')) return 'launch';
+    if (/^\s*(cat|tail|head)\b/.test(cmd) && OUTPUT_FILE_RE.test(cmd)) return 'read';
+  }
+  if (name === 'Read' && typeof input.file_path === 'string' && OUTPUT_FILE_RE.test(input.file_path)) return 'read';
+  if (name === 'TaskOutput' || name === 'BashOutput') return 'read';
+  return null;
+}
+
+/** Classifica as chamadas de voz do turno e estima os tokens que elas custaram. */
+export function summarizeVoice(entries: TranscriptEntry[]): VoiceStats {
+  const v: VoiceStats = { speakCalls: 0, waiterLaunches: 0, outputReads: 0, forcedSpeaks: 0, totalCalls: 0, voiceTokens: 0, typedCalls: TYPED_CALLS_BASELINE };
+  const seen = new Set<string>();
+  // por chamada ao modelo (message.id): total de tool_use e quantos são de voz + uso
+  const calls = new Map<string, { tools: Set<string>; voice: Set<string>; usage: number }>();
+  let force = false;
+  let anon = 0;
+  for (const e of entries) {
+    if (e.isSidechain) continue;
+    if (e.type !== 'assistant') {
+      if (FORCE_RE.test(JSON.stringify(e.message?.content ?? e.content ?? ''))) force = true;
+      continue;
+    }
+    if (e.message?.model === '<synthetic>' || !Array.isArray(e.message?.content)) continue;
+    const mid = e.message?.id || `anon-${anon++}`;
+    const call = calls.get(mid) || { tools: new Set<string>(), voice: new Set<string>(), usage: 0 };
+    const u = e.message?.usage;
+    if (u) call.usage = Math.max(call.usage, num(u.input_tokens) + num(u.cache_read_input_tokens) + num(u.cache_creation_input_tokens) + num(u.output_tokens));
+    for (const b of e.message.content) {
+      if (b?.type !== 'tool_use') continue;
+      const tid = b.id || JSON.stringify([mid, b.name, b.input]);
+      call.tools.add(tid);
+      if (seen.has(tid)) continue;
+      const kind = classifyVoiceToolUse(b, force);
+      if (kind === 'speak' || kind === 'forced') force = false;
+      if (!kind) continue;
+      seen.add(tid);
+      call.voice.add(tid);
+      if (kind === 'speak') v.speakCalls++;
+      else if (kind === 'forced') v.forcedSpeaks++;
+      else if (kind === 'launch') v.waiterLaunches++;
+      else v.outputReads++;
+    }
+    calls.set(mid, call);
+  }
+  v.totalCalls = v.speakCalls + v.waiterLaunches + v.outputReads + v.forcedSpeaks;
+  for (const c of calls.values()) {
+    if (c.voice.size === 0 || c.tools.size === 0) continue;
+    v.voiceTokens += Math.round(c.usage * (c.voice.size / c.tools.size));
+  }
+  return v;
+}
+
+/** Tokens totais (entrada + cache + saída) das chamadas do agente principal no turno. */
+export function turnTotalTokens(s: Pick<TurnSummary, 'input_tokens' | 'cache_read_input_tokens' | 'cache_creation_input_tokens' | 'output_tokens'>): number {
+  return s.input_tokens + s.cache_read_input_tokens + s.cache_creation_input_tokens + s.output_tokens;
+}
+
+export interface VoiceCost { calls: number; tokens: number; pctOfTurn: number; pctOf5h: number | null; typedCalls: number }
+
+export function voiceCostOf(r: Pick<UsageRecord, 'voice' | 'input_tokens' | 'cache_read_input_tokens' | 'cache_creation_input_tokens' | 'output_tokens' | 'fiveHourPctDelta'>): VoiceCost | undefined {
+  if (!r.voice) return undefined;
+  const total = turnTotalTokens(r);
+  const pctOfTurn = total > 0 ? Math.min(1, Math.max(0, r.voice.voiceTokens / total)) : 0;
+  return {
+    calls: r.voice.totalCalls,
+    tokens: r.voice.voiceTokens,
+    pctOfTurn,
+    pctOf5h: r.fiveHourPctDelta == null ? null : Number((r.fiveHourPctDelta * pctOfTurn).toFixed(6)),
+    typedCalls: r.voice.typedCalls,
+  };
+}
+
 /**
  * Texto final do terminal: blocos `text` das mensagens do assistente (fora de subagentes)
  * depois do último tool_use `speak` do turno; sem `speak`, todos os blocos de texto do turno.
@@ -261,6 +358,17 @@ export function localDay(iso: string): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
+export function aggregateVoice(records: UsageRecord[]) {
+  const a = { turns: 0, speakCalls: 0, waiterLaunches: 0, outputReads: 0, forcedSpeaks: 0, totalCalls: 0, voiceTokens: 0, typedCalls: 0, avgCallsPerTurn: 0 };
+  for (const r of records) {
+    if (!r.voice) continue;
+    a.turns++;
+    for (const k of ['speakCalls', 'waiterLaunches', 'outputReads', 'forcedSpeaks', 'totalCalls', 'voiceTokens', 'typedCalls'] as const) a[k] += r.voice[k] || 0;
+  }
+  a.avgCallsPerTurn = a.turns ? Number((a.totalCalls / a.turns).toFixed(2)) : 0;
+  return a;
+}
+
 export function aggregate(records: UsageRecord[]) {
   const total = emptyTotals();
   const bySession: Record<string, Totals> = {};
@@ -270,7 +378,7 @@ export function aggregate(records: UsageRecord[]) {
     addTotals((bySession[r.sessionId] ||= emptyTotals()), r);
     addTotals((byDay[localDay(r.timestamp)] ||= emptyTotals()), r);
   }
-  return { total, bySession, byDay };
+  return { total, bySession, byDay, voice: aggregateVoice(records) };
 }
 
 /** Aceita session id puro ou a chave composta JSON.stringify([sessionId, agentId]). */
@@ -355,6 +463,8 @@ export interface StopResult {
   record?: UsageRecord;
   terminalText?: string;
   assistantMessageId?: string;
+  /** Turno de voz sem nenhum speak: o texto final do terminal vira balão (não lido). */
+  fallbackText?: string;
 }
 
 export class UsageTracker {
@@ -464,6 +574,7 @@ export class UsageTracker {
         userVoiceTokens, spokenTokens, terminalTokens,
         otherOutputTokens: Math.max(0, summary.output_tokens - spokenTokens - terminalTokens - summary.thinkingTokens),
         fiveHourPctAtStop: pct, fiveHourPctDelta: delta, fiveHourResetsAt: reset,
+        voice: summarizeVoice(entries),
         ...(users.length ? { userText: clip(users.join(' | ')) } : {}),
         ...(spoken.length ? { spokenText: clip(spoken.map(m => m.text).join(' | ')) } : {}),
         ...(lastAssistant ? { assistantMessageId: lastAssistant.id } : {}),
@@ -477,6 +588,7 @@ export class UsageTracker {
       this.countedUsers.set(input.sessionId, counted);
       this.records.push(record);
       result.record = record;
+      if (!lastAssistant && users.length > 0 && terminalText) result.fallbackText = terminalText;
       for (const l of this.listeners) { try { l(record); } catch { /* ignore */ } }
     }
     return result;
@@ -493,12 +605,15 @@ export interface MessageUsage {
 
 /** Anexa texto do terminal e consumo do turno à última mensagem do assistente. */
 export function applyStopResult(
-  msg: { terminalText?: string; usage?: MessageUsage },
+  msg: { terminalText?: string; usage?: MessageUsage; spokenText?: string; voiceCost?: VoiceCost },
   result: StopResult,
 ): void {
-  if (result.terminalText) msg.terminalText = result.terminalText;
+  // Mensagem que veio de um speak já traz a resposta completa: o texto do terminal não gera segundo conteúdo
+  if (result.terminalText && msg.spokenText === undefined) msg.terminalText = result.terminalText;
   const r = result.record;
   if (r) {
+    const cost = voiceCostOf(r);
+    if (cost) msg.voiceCost = cost;
     const u = msg.usage || { calls: 0, input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0 };
     u.calls += r.calls;
     u.input_tokens += r.input_tokens;

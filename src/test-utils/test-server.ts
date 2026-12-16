@@ -5,12 +5,15 @@ import { AddressInfo } from 'net';
 import cors from 'cors';
 import { randomUUID} from 'crypto';
 import path from 'path';
+import { toSpokenText } from '../speakable.js';
 import { WaiterRegistry, mountWaitUtterance, isVoiceInfraToolCall, type WakeMode } from '../waiters.js';
 import { StatuslineStore, mountStatusline } from '../statusline.js';
-import { UsageTracker, applyStopResult, type MessageUsage } from '../usage.js';
+import { UsageTracker, applyStopResult, type MessageUsage, type VoiceCost } from '../usage.js';
 
 // Mock execAsync for testing - we don't want to actually run TTS
-const execAsync = async (_command: string): Promise<{ stdout: string; stderr: string }> => {
+export const ttsCommands: string[] = [];
+const execAsync = async (command: string): Promise<{ stdout: string; stderr: string }> => {
+  ttsCommands.push(command);
   // Simulate successful execution without actually running the command
   return { stdout: '', stderr: '' };
 };
@@ -32,6 +35,9 @@ interface ConversationMessage {
   status?: 'pending' | 'delivered' | 'responded'; // Only for user messages
   terminalText?: string;
   usage?: MessageUsage;
+  spokenText?: string;
+  voiceCost?: VoiceCost;
+  fallback?: boolean;
 }
 
 // UtteranceQueue class for managing utterances in tests
@@ -61,12 +67,13 @@ class UtteranceQueue {
     return utterance;
   }
 
-  addAssistantMessage(text: string): ConversationMessage {
+  addAssistantMessage(text: string, extra: Partial<ConversationMessage> = {}): ConversationMessage {
     const message: ConversationMessage = {
       id: randomUUID(),
       role: 'assistant',
       text: text.trim(),
-      timestamp: new Date()
+      timestamp: new Date(),
+      ...extra,
     };
     this.messages.push(message);
     return message;
@@ -438,7 +445,10 @@ export class TestServer {
           timestamp: m.timestamp,
           status: m.status, // Only present for user messages
           terminalText: m.terminalText,
-          usage: m.usage
+          usage: m.usage,
+          spokenText: m.spokenText,
+          voiceCost: m.voiceCost,
+          fallback: m.fallback,
         }))
       });
     });
@@ -585,11 +595,12 @@ export class TestServer {
           ? (this.sessions.get(whitelistSessionKey) || this.getActiveSessionOrFirst())
           : this.getActiveSessionOrFirst();
 
-        const message = session.queue.addAssistantMessage(text);
+        const spokenText = toSpokenText(text);
+        const message = session.queue.addAssistantMessage(text, { spokenText });
         if (isBrowserSelected) {
-          this.sseEvents.push({ type: 'speak', text, messageId: message.id, sessionKey: speakingSessionKey });
-          // Use macOS say command for TTS (mocked in tests)
-          await execAsync(`say "${text.replace(/"/g, '\\"')}"`);
+          this.sseEvents.push({ type: 'speak', text, spokenText, messageId: message.id, sessionKey: speakingSessionKey });
+          // Use macOS say command for TTS (mocked in tests); nada a ler → sem áudio
+          if (spokenText) await execAsync(`say "${spokenText.replace(/"/g, '\\"')}"`);
         }
 
         // Mark all delivered utterances as responded
@@ -604,6 +615,7 @@ export class TestServer {
           success: true,
           message: 'Text spoken successfully',
           messageId: message.id,
+          spokenText,
           respondedCount: deliveredUtterances.length
         });
       } catch (error) {
@@ -821,8 +833,10 @@ export class TestServer {
           fiveHour: this.statuslineStore.get(session.sessionId)?.five_hour,
           messages: session.queue.messages.map(m => ({ id: m.id, role: m.role, text: m.text, timestamp: m.timestamp, status: m.status })),
         }).then(result => {
-          const last = result && session.queue.messages.find(m => m.id === result.assistantMessageId);
-          if (result && last) applyStopResult(last, result);
+          if (!result) return;
+          let last = session.queue.messages.find(m => m.id === result.assistantMessageId);
+          if (!last && result.fallbackText) last = session.queue.addAssistantMessage(result.fallbackText, { spokenText: '', fallback: true });
+          if (last) applyStopResult(last, result);
         });
       }
 
