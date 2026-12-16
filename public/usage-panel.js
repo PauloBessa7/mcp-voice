@@ -14,6 +14,80 @@
         return (r.input_tokens || 0) + (r.cache_read_input_tokens || 0) + (r.cache_creation_input_tokens || 0);
     }
 
+    // ---------- Funções puras (testáveis) ----------
+    const RING_R = 9;
+    const RING_C = 2 * Math.PI * RING_R; // perímetro do anel (viewBox 24)
+    const ALERT_THRESHOLDS = [80, 95];
+    const ALERT_KEY = 'voiceHooksLimitAlerts';
+
+    function formatDuration(ms) {
+        const min = Math.max(0, Math.round(ms / 60000));
+        const h = Math.floor(min / 60), m = min % 60;
+        if (h === 0) return m + 'min';
+        return h + 'h' + String(m).padStart(2, '0');
+    }
+
+    function ringLevel(pct) {
+        return pct >= 90 ? 'crit' : pct >= 70 ? 'warn' : 'ok';
+    }
+
+    // Estado do anel do limite de 5h a partir do snapshot da barra de status.
+    function limitRing(snapshot, nowMs) {
+        nowMs = nowMs == null ? Date.now() : nowMs;
+        const w = snapshot && snapshot.five_hour;
+        if (!w || typeof w.used_percentage !== 'number') {
+            return { state: 'none', pct: null, level: 'none', circumference: RING_C, dashoffset: RING_C, tooltip: 'sem dados do limite' };
+        }
+        if (w.resets_at && w.resets_at * 1000 < nowMs) {
+            return { state: 'expired', pct: 0, level: 'ok', circumference: RING_C, dashoffset: RING_C, tooltip: 'janela renovada; aguardando barra de status' };
+        }
+        const pct = Math.max(0, Math.min(100, w.used_percentage));
+        const shown = Number.isInteger(pct) ? String(pct) : pct.toLocaleString('pt-BR', { maximumFractionDigits: 1 });
+        let tooltip = '5h: ' + shown + '%';
+        if (w.resets_at) {
+            const at = new Date(w.resets_at * 1000).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+            tooltip += ' · renova às ' + at + ' (em ' + formatDuration(w.resets_at * 1000 - nowMs) + ')';
+        }
+        return { state: 'ok', pct, level: ringLevel(pct), circumference: RING_C, dashoffset: RING_C * (1 - pct / 100), tooltip };
+    }
+
+    // Quais limiares (80/95) acabaram de ser cruzados nesta janela de 5h e ainda não foram avisados.
+    // `store` tem getItem/setItem (localStorage). Controle por resets_at: nova janela zera.
+    function alertsToFire(snapshot, store, nowMs) {
+        const ring = limitRing(snapshot, nowMs);
+        if (ring.state !== 'ok') return [];
+        const resetsAt = snapshot.five_hour.resets_at || 0;
+        let saved = null;
+        try { saved = JSON.parse(store.getItem(ALERT_KEY) || 'null'); } catch (e) { saved = null; }
+        const fired = saved && saved.resetsAt === resetsAt && Array.isArray(saved.fired) ? saved.fired : [];
+        const crossed = ALERT_THRESHOLDS.filter(t => ring.pct >= t && !fired.includes(t));
+        if (crossed.length || !saved || saved.resetsAt !== resetsAt) {
+            try { store.setItem(ALERT_KEY, JSON.stringify({ resetsAt, fired: fired.concat(crossed) })); } catch (e) { /* sem storage */ }
+        }
+        return crossed;
+    }
+
+    // Custo da voz: { calls, pctOfTurn (0-1|null), pctOf5h (pontos|null) }.
+    function voiceSummary(voice, turnTokens, fiveHourDelta) {
+        if (!voice) return null;
+        const calls = voice.totalCalls != null ? voice.totalCalls
+            : (voice.speakCalls || 0) + (voice.waiterLaunches || 0) + (voice.outputReads || 0) + (voice.forcedSpeaks || 0);
+        const pctOfTurn = voice.pctOfTurn != null ? voice.pctOfTurn
+            : (turnTokens > 0 && voice.voiceTokens != null ? Math.min(1, voice.voiceTokens / turnTokens) : null);
+        const pctOf5h = voice.pctOf5h != null ? voice.pctOf5h
+            : (fiveHourDelta != null && pctOfTurn != null ? fiveHourDelta * pctOfTurn : null);
+        return { calls, pctOfTurn, pctOf5h };
+    }
+
+    function voiceText(sum) {
+        if (!sum) return '—';
+        const pct = (v, d) => (v * (d || 1)).toLocaleString('pt-BR', { maximumFractionDigits: 1 });
+        let t = sum.calls + (sum.calls === 1 ? ' chamada' : ' chamadas');
+        if (sum.pctOfTurn != null) t += ' · ' + pct(sum.pctOfTurn, 100) + '% do turno';
+        if (sum.pctOf5h != null) t += ' · ' + pct(sum.pctOf5h) + '% dos 5h';
+        return t;
+    }
+
     function el(tag, cls, text) {
         const e = document.createElement(tag);
         if (cls) e.className = cls;
@@ -30,9 +104,43 @@
             this.closeBtn = document.getElementById('usageCloseBtn');
             this.body = document.getElementById('usageBody');
             this.timer = null;
+            this.snapshot = null;
+            this.onAlert = null; // (threshold, pct) => void; a página mostra o toast
+            this.ring = document.getElementById('usageRingFill');
             if (!this.panel || !this.btn) return;
             this.btn.addEventListener('click', () => this.toggle());
             if (this.closeBtn) this.closeBtn.addEventListener('click', () => this.toggle(false));
+            this.refreshLimit();
+            setInterval(() => this.renderRing(), 30000); // contagem regressiva e janela expirada
+            setInterval(() => this.refreshLimit(), 120000);
+        }
+
+        async refreshLimit() {
+            try {
+                const key = this.getSessionKey();
+                let snap = null;
+                if (key) snap = (await (await fetch(`${this.baseUrl}/api/statusline?session=${encodeURIComponent(key)}`)).json()).snapshot;
+                if (!snap) snap = (await (await fetch(`${this.baseUrl}/api/statusline`)).json()).snapshot;
+                this.snapshot = snap || null;
+            } catch (e) { /* mantém o último valor */ }
+            this.renderRing();
+            if (this.onAlert && this.snapshot) {
+                const pct = this.snapshot.five_hour && this.snapshot.five_hour.used_percentage;
+                alertsToFire(this.snapshot, window.localStorage).forEach(t => this.onAlert(t, pct));
+            }
+        }
+
+        renderRing() {
+            const r = limitRing(this.snapshot);
+            if (this.ring) {
+                this.ring.setAttribute('stroke-dasharray', String(r.circumference));
+                this.ring.setAttribute('stroke-dashoffset', String(r.dashoffset));
+            }
+            this.btn.dataset.level = r.level;
+            this.btn.dataset.ring = r.state;
+            const label = 'Consumo · ' + r.tooltip;
+            this.btn.title = label + ' (⌘.)';
+            this.btn.setAttribute('aria-label', label);
         }
 
         get isOpen() { return this.panel && this.panel.classList.contains('open'); }
@@ -66,13 +174,14 @@
                     key ? fetch(`${this.baseUrl}/api/statusline?session=${encodeURIComponent(key)}`).then(r => r.json()) : Promise.resolve({ snapshot: null }),
                 ]);
                 if (key !== this.getSessionKey()) return;
+                if (status.snapshot) { this.snapshot = status.snapshot; this.renderRing(); }
                 this.render(today, session, status.snapshot);
             } catch (e) {
                 this.body.textContent = 'Não foi possível carregar o consumo.';
             }
         }
 
-        totalsCard(title, t) {
+        totalsCard(title, t, voice) {
             const card = el('div', 'usage-card');
             card.appendChild(el('h4', null, title));
             const rows = t ? [
@@ -101,6 +210,17 @@
             });
             card.appendChild(grid);
             card.appendChild(el('p', 'usage-sub', `${t.turns} turno(s) · ${t.calls} chamada(s) ao modelo`));
+            if (voice) {
+                const total = inputTotal(t) + (t.output_tokens || 0);
+                const v = voiceSummary(voice, 0, null);
+                const pctTurn = total > 0 && voice.voiceTokens != null ? Math.min(1, voice.voiceTokens / total) : null;
+                const line = el('p', 'usage-voice');
+                line.innerHTML = window.Icons ? window.Icons.icon('bolt', 13) : '';
+                const txt = voiceText({ calls: v.calls, pctOfTurn: pctTurn, pctOf5h: null });
+                line.appendChild(document.createTextNode(' Voz: ' + txt + (voice.avgCallsPerTurn != null ? ' · média ' + voice.avgCallsPerTurn.toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + '/turno' : '')));
+                line.title = 'custo do mecanismo de voz (falar, relançar o waiter, ler saída) — linha de base digitada: 1 chamada';
+                card.appendChild(line);
+            }
             return card;
         }
 
@@ -146,7 +266,9 @@
             const card = el('div', 'usage-card');
             const w = snapshot && snapshot.five_hour;
             if (!w || w.used_percentage == null) {
-                card.appendChild(el('p', 'usage-empty', 'sem dados do limite — a barra de status da sessão de voz envia esse número'));
+                const none = el('p', 'usage-empty', 'sem dados do limite');
+                none.title = 'a barra de status da sessão de voz envia esse número';
+                card.appendChild(none);
                 return card;
             }
             const reset = w.resets_at ? ` (reinicia às ${new Date(w.resets_at * 1000).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })})` : '';
@@ -177,8 +299,8 @@
             b.textContent = '';
             b.appendChild(this.limitCard(snapshot));
             const cards = el('div', 'usage-cards');
-            cards.appendChild(this.totalsCard('Hoje', today.aggregates && today.aggregates.total));
-            cards.appendChild(this.totalsCard('Sessão atual', session.aggregates && session.aggregates.total));
+            cards.appendChild(this.totalsCard('Hoje', today.aggregates && today.aggregates.total, today.aggregates && today.aggregates.voice));
+            cards.appendChild(this.totalsCard('Sessão atual', session.aggregates && session.aggregates.total, session.aggregates && session.aggregates.voice));
             b.appendChild(cards);
 
             const recs = session.records || [];
@@ -204,6 +326,12 @@
                     tr.appendChild(el('td', null, new Date(r.timestamp).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })));
                     const what = el('td', 'usage-what');
                     what.appendChild(el('div', 'usage-prompt', r.userText || r.spokenText || '—'));
+                    const vs = voiceSummary(r.voice, inputTotal(r) + (r.output_tokens || 0), r.fiveHourPctDelta);
+                    if (vs) {
+                        const vl = el('div', 'usage-voice', 'Voz: ' + voiceText(vs));
+                        vl.title = 'custo da voz neste turno (vs. 1 chamada digitada)';
+                        what.appendChild(vl);
+                    }
                     what.appendChild(this.breakdown(r));
                     what.title = (r.userText || '') + (r.spokenText ? '\n→ ' + r.spokenText : '');
                     tr.appendChild(what);
@@ -221,17 +349,26 @@
                 b.appendChild(el('p', 'usage-empty', 'Nenhum turno registrado nesta sessão ainda.'));
             }
 
-            b.appendChild(el('p', 'usage-help',
-                'Reler a conversa (cache lido) domina o consumo. A voz em si, capturada/reproduzida pelo navegador, não gasta tokens do modelo. Responder em duas versões (falada + terminal) adiciona saída.'));
-            const help = el('details', 'usage-breakdown');
-            help.appendChild(el('summary', null, 'Como os valores são calculados'));
-            help.appendChild(el('p', null, '≈ Voz enviada e resposta falada: soma de caracteres ÷ 4, arredondados para cima por texto. ≈ Terminal: caracteres ÷ 4, arredondados para cima. Pensamento, entrada e caches vêm do transcript; pensamento ausente conta como zero. ≈ Outras saídas (ferramentas e outros textos): saída − fala − terminal − pensamento, mínimo zero.'));
-            help.appendChild(el('p', null, 'A divisão cobre novos registros; registros antigos aparecem com —. ↑ = entrada + cache; ↓ = saída. Subagentes são contabilizados à parte. O percentual de 5h vem da barra de status, não é estimado a partir de tokens.'));
+            const help = el('button', 'usage-info');
+            help.type = 'button';
+            help.innerHTML = window.Icons ? window.Icons.icon('info', 16) : 'i';
+            const tip = 'Reler a conversa (cache lido) domina o consumo; a voz capturada/reproduzida pelo navegador não gasta tokens. ' +
+                '≈ Voz enviada e resposta falada: caracteres ÷ 4 (arredondado para cima). ≈ Terminal: caracteres ÷ 4. ' +
+                'Pensamento, entrada e caches vêm do transcript. ≈ Outras saídas = saída − fala − terminal − pensamento (mín. 0). ' +
+                '↑ = entrada + cache; ↓ = saída; subagentes à parte. O % de 5h vem da barra de status, não é estimado.';
+            help.title = tip;
+            help.setAttribute('aria-label', tip);
             b.appendChild(help);
         }
     }
 
     UsagePanel.fmt = fmt;
     UsagePanel.inputTotal = inputTotal;
+    UsagePanel.limitRing = limitRing;
+    UsagePanel.alertsToFire = alertsToFire;
+    UsagePanel.voiceSummary = voiceSummary;
+    UsagePanel.voiceText = voiceText;
+    UsagePanel.formatDuration = formatDuration;
+    UsagePanel.RING_C = RING_C;
     window.UsagePanel = UsagePanel;
 })();
