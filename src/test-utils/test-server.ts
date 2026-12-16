@@ -5,6 +5,7 @@ import { AddressInfo } from 'net';
 import cors from 'cors';
 import { randomUUID} from 'crypto';
 import path from 'path';
+import { WaiterRegistry, mountWaitUtterance, type WakeMode } from '../waiters.js';
 import { UsageTracker, applyStopResult, type MessageUsage } from '../usage.js';
 
 // Mock execAsync for testing - we don't want to actually run TTS
@@ -206,6 +207,9 @@ export class TestServer {
   public backgroundVoiceEnforcement = false;
   public usageTracker = new UsageTracker(process.env.MCP_VOICE_HOOKS_USAGE_FILE);
   public lastStopTracking: Promise<unknown> = Promise.resolve();
+  public waiterRegistry = new WaiterRegistry();
+  public wakeMode: WakeMode = 'hold'; // os testes antigos assumem "hold"; o servidor real usa "background" por padrão
+  public waitScript = '/fake/bin/wait-voice.sh';
 
   constructor() {
     this.app = express();
@@ -774,6 +778,13 @@ export class TestServer {
       res.sendFile(path.join(publicDir, 'index.html'));
     });
 
+    mountWaitUtterance(this.app, {
+      registry: this.waiterRegistry,
+      getSession: (key, sessionId, agentId) => this.getOrCreateSession(key, sessionId, agentId, null),
+      format: (us) => `Assistant received voice input from the user (${us.length} utterance${us.length !== 1 ? 's' : ''}):\n\n${us.map(u => `"${u.text}"`).join('\n')}`,
+      pollMs: 10,
+    });
+
     // Hook endpoints for testing
     this.app.post('/api/hooks/stop', (req, res) => {
       const { key, sessionId, agentId, agentType } = this.parseCompositeKey(req.body);
@@ -828,6 +839,11 @@ export class TestServer {
           });
           return;
         }
+      }
+
+      if (this.wakeMode === 'background' && !session.agentId) {
+        res.json(this.waiterRegistry.decideStop(key, session.sessionId, this.waitScript));
+        return;
       }
 
       res.json({ decision: 'approve' });

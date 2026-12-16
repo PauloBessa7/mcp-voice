@@ -17,6 +17,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { debugLog } from './debug.js';
 import { buildAllowedOrigins, originGuard, corsOriginCheck, isWebSocketOriginAllowed } from './origin-guard.js';
 import { SpeechRecognizer } from './speech-recognition.js';
+import { WaiterRegistry, getWakeMode, mountWaitUtterance } from './waiters.js';
 import { UsageTracker, applyStopResult, type MessageUsage } from './usage.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
@@ -770,6 +771,7 @@ function dequeueUtterancesCore(session?: SessionState) {
   pendingUtterances.forEach(u => {
     s.queue.markDelivered(u.id);
   });
+  if (pendingUtterances.length > 0) waiterRegistry.noteDelivery(s.key);
 
   return {
     success: true,
@@ -779,6 +781,15 @@ function dequeueUtterancesCore(session?: SessionState) {
     })),
   };
 }
+
+// Waiters em segundo plano (bin/wait-voice.sh): acordam o Claude ocioso quando o usuário fala
+const waiterRegistry = new WaiterRegistry();
+const WAIT_VOICE_SCRIPT = path.join(__dirname, '..', 'bin', 'wait-voice.sh');
+mountWaitUtterance(app, {
+  registry: waiterRegistry,
+  getSession: (key, sessionId, agentId) => getOrCreateSession(key, sessionId, agentId, null),
+  format: formatVoiceUtterances,
+});
 
 // MCP server integration
 app.post('/api/dequeue-utterances', (_req: Request, res: Response) => {
@@ -1015,6 +1026,11 @@ function handleHookRequest(attemptedAction: 'tool' | 'speak' | 'stop' | 'post-to
         decision: 'block',
         reason: 'Assistant must speak after using tools. Please use the speak tool to respond before proceeding.'
       };
+    }
+
+    // Modo "background": em vez de segurar o turno, exige um waiter em segundo plano (só agente principal)
+    if (getWakeMode() === 'background' && !s.agentId) {
+      return waiterRegistry.decideStop(s.key, s.sessionId, WAIT_VOICE_SCRIPT);
     }
 
     // Auto-wait for utterances (only if voice is active)
@@ -2155,7 +2171,7 @@ if (IS_MCP_MANAGED) {
       capabilities: {
         tools: {},
       },
-      instructions: 'When voice input and output are active: (1) Delegate tasks to teammates when available (team_name: new_or_existing_team_name). Resume idle teammates with SendMessage. If a teammate has shut down, use the Agent tool with the resume parameter to restart it. (2) If the teammate functionality is disabled, use background agents instead (run_in_background: true). (3) Keep your own turns short to stay responsive to voice input.',
+      instructions: 'When voice input and output are active: (1) Delegate tasks to teammates when available (team_name: new_or_existing_team_name). Resume idle teammates with SendMessage. If a teammate has shut down, use the Agent tool with the resume parameter to restart it. (2) If the teammate functionality is disabled, use background agents instead (run_in_background: true). (3) Keep your own turns short to stay responsive to voice input. (4) Voice waiter: when the Stop hook asks you to start the voice waiter, run the exact command it gives (bin/wait-voice.sh <session_id>) with the Bash tool and run_in_background: true, then finish your turn. Never poll, read or wait for its output: when the user speaks while you are idle the command exits and Claude Code wakes you automatically with the utterance as its output; respond to it with the speak tool.',
     }
   );
 

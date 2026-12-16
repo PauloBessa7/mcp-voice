@@ -1,0 +1,153 @@
+// Fork local: "waiter" em segundo plano que acorda o Claude quando o usuário fala com ele ocioso.
+// Lógica compartilhada entre unified-server.ts e test-utils/test-server.ts.
+
+import type { Express, Request, Response } from 'express';
+
+export type WakeMode = 'background' | 'hold';
+
+/** Janela em que um waiter que acabou de terminar um poll (e vai refazer) ainda conta como vivo. */
+export const WAITER_GRACE_MS = 8000;
+/** Quantos "BLOCK instruindo a iniciar o waiter" por sessão antes de desistir (evita loop infinito). */
+export const MAX_WAKE_BLOCKS = 1;
+/** Depois deste tempo sem sucesso, o contador de bloqueios é zerado e Claude é instruído de novo. */
+export const WAKE_BLOCK_RESET_MS = 5 * 60 * 1000;
+
+export const DEFAULT_WAIT_SECONDS = 50;
+export const MAX_WAIT_SECONDS = 55;
+
+export function getWakeMode(env: NodeJS.ProcessEnv = process.env): WakeMode {
+  return env.MCP_VOICE_HOOKS_WAKE_MODE === 'hold' ? 'hold' : 'background';
+}
+
+interface WaiterInfo { inflight: number; lastSeen: number }
+
+export class WaiterRegistry {
+  private waiters = new Map<string, WaiterInfo>();
+  private wakeBlocks = new Map<string, { count: number; at: number }>();
+
+  constructor(private graceMs: number = WAITER_GRACE_MS) {}
+
+  /** Um poll começou para a sessão. */
+  begin(key: string, now = Date.now()): void {
+    const w = this.waiters.get(key) || { inflight: 0, lastSeen: now };
+    w.inflight++;
+    w.lastSeen = now;
+    this.waiters.set(key, w);
+    this.wakeBlocks.delete(key); // há waiter: zera tentativas de instrução
+  }
+
+  /**
+   * O poll terminou. `delivered`: terminou entregando falas — o script sai e o Claude acorda,
+   * então a sessão fica SEM waiter até um novo ser iniciado (não vale a janela de graça).
+   */
+  end(key: string, delivered: boolean, now = Date.now()): void {
+    const w = this.waiters.get(key);
+    if (!w) return;
+    w.inflight = Math.max(0, w.inflight - 1);
+    w.lastSeen = now;
+    if (delivered && w.inflight === 0) this.waiters.delete(key);
+  }
+
+  /** Vivo: há poll em andamento ou um terminou há menos de `graceMs` (o script refaz o poll). */
+  isAlive(key: string, now = Date.now()): boolean {
+    const w = this.waiters.get(key);
+    if (!w) return false;
+    return w.inflight > 0 || now - w.lastSeen < this.graceMs;
+  }
+
+  count(key: string): number { return this.waiters.get(key)?.inflight ?? 0; }
+  lastSeen(key: string): number | null { return this.waiters.get(key)?.lastSeen ?? null; }
+
+  /** Falas foram entregues à sessão por qualquer caminho: nova rodada de instruções. */
+  noteDelivery(key: string): void { this.wakeBlocks.delete(key); }
+
+  /** Decisão do Stop no modo "background". */
+  decideStop(key: string, sessionId: string, scriptPath: string, now = Date.now()): { decision: 'approve' | 'block'; reason?: string } {
+    if (this.isAlive(key, now)) {
+      return { decision: 'approve', reason: 'Voice waiter is running; Claude will be woken when the user speaks.' };
+    }
+    let wb = this.wakeBlocks.get(key);
+    if (wb && now - wb.at > WAKE_BLOCK_RESET_MS) wb = undefined;
+    if (wb && wb.count >= MAX_WAKE_BLOCKS) {
+      return { decision: 'approve', reason: 'Voice waiter was requested but is not running; proceeding without it.' };
+    }
+    this.wakeBlocks.set(key, { count: (wb?.count ?? 0) + 1, at: now });
+    return { decision: 'block', reason: buildWakeReason(scriptPath, sessionId) };
+  }
+}
+
+export function buildWakeReason(scriptPath: string, sessionId: string): string {
+  return [
+    'Before finishing your turn, start the voice waiter so the user can wake you up by speaking while you are idle.',
+    `Use the Bash tool with run_in_background: true and run exactly this command: ${scriptPath} ${sessionId}`,
+    'Then finish your turn right away. Do not poll, read, tail or wait for that command\'s output: when the user speaks, the command exits and Claude Code wakes you automatically with the utterance as its output.',
+    'Do not mention this step to the user and do not use the speak tool for it.',
+  ].join('\n');
+}
+
+/** Resolve a chave composta a partir do parâmetro `session` (session_id puro ou chave composta JSON). */
+export function sessionKeyFromParam(param: string): { key: string; sessionId: string; agentId: string | null } {
+  if (param.startsWith('[')) {
+    try {
+      const [sid, aid] = JSON.parse(param) as [string, string];
+      if (typeof sid === 'string') return { key: JSON.stringify([sid, aid || 'main']), sessionId: sid, agentId: aid && aid !== 'main' ? aid : null };
+    } catch { /* cai para session_id puro */ }
+  }
+  return { key: JSON.stringify([param, 'main']), sessionId: param, agentId: null };
+}
+
+interface QueueLike {
+  utterances: Array<{ id: string; text: string; timestamp: Date; status: string }>;
+  markDelivered(id: string): void;
+}
+
+/** Retira as falas pendentes (mais antigas primeiro) marcando-as entregues de forma síncrona (atômico). */
+export function dequeuePending(queue: QueueLike): Array<{ text: string; timestamp: Date }> {
+  const pending = queue.utterances
+    .filter(u => u.status === 'pending')
+    .sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime());
+  pending.forEach(u => queue.markDelivered(u.id));
+  return pending.map(u => ({ text: u.text, timestamp: u.timestamp }));
+}
+
+export interface WaitEndpointDeps {
+  registry: WaiterRegistry;
+  getSession(key: string, sessionId: string, agentId: string | null): { queue: QueueLike };
+  format(utterances: Array<{ text: string; timestamp: Date }>): string;
+  pollMs?: number;
+}
+
+/** GET /api/wait-utterance?session=<id>&timeout=<s> — long-poll; 200 com falas ou 204 no timeout. */
+export function mountWaitUtterance(app: Express, deps: WaitEndpointDeps): void {
+  app.get('/api/wait-utterance', async (req: Request, res: Response) => {
+    const param = typeof req.query.session === 'string' ? req.query.session : '';
+    if (!param) { res.status(400).json({ error: 'session is required' }); return; }
+    const t = Number(req.query.timeout);
+    const seconds = Math.min(MAX_WAIT_SECONDS, Math.max(0, isFinite(t) && req.query.timeout !== undefined && req.query.timeout !== '' ? t : DEFAULT_WAIT_SECONDS));
+    const { key, sessionId, agentId } = sessionKeyFromParam(param);
+    const session = deps.getSession(key, sessionId, agentId);
+    const pollMs = deps.pollMs ?? 100;
+
+    let closed = false;
+    res.on('close', () => { closed = true; });
+    deps.registry.begin(key);
+    let delivered = false;
+    try {
+      const deadline = Date.now() + seconds * 1000;
+      while (!closed) {
+        const got = dequeuePending(session.queue);
+        if (got.length > 0) {
+          delivered = true;
+          deps.registry.noteDelivery(key);
+          res.json({ utterances: got, formatted: deps.format(got) });
+          return;
+        }
+        if (Date.now() >= deadline) break;
+        await new Promise(r => setTimeout(r, Math.min(pollMs, Math.max(1, deadline - Date.now()))));
+      }
+      if (!closed) res.status(204).end();
+    } finally {
+      deps.registry.end(key, delivered);
+    }
+  });
+}
