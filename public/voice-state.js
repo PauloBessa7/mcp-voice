@@ -78,8 +78,12 @@
         return unseen > 0 ? prefix + 'Voz' : baseTitle;
     }
 
+    // Rótulos de status das mensagens em pt-BR (o servidor manda o código em inglês)
+    const STATUS_LABELS = { pending: 'Pendente', delivered: 'Entregue', responded: 'Respondida', interrupted: 'Interrompida' };
+    function statusLabel(status) { return STATUS_LABELS[status] || String(status || ''); }
+
     const DOT_COLORS = { listening: '#16a34a', call: '#16a34a', speaking: '#6366f1', processing: '#f59e0b', muted: '#6b7280' };
 
-    root.VoiceState = { voiceMode, formatCallTime, describeState, rmsLevel, levelBars, rms, titleFor, DOT_COLORS };
+    root.VoiceState = { statusLabel, STATUS_LABELS, voiceMode, formatCallTime, describeState, rmsLevel, levelBars, rms, titleFor, DOT_COLORS };
     if (typeof module !== 'undefined' && module.exports) module.exports = root.VoiceState;
 })(typeof window !== 'undefined' ? window : globalThis);

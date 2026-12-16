@@ -1174,6 +1174,10 @@ testTTSBtn: 'Testar voz', stopSpeechBtn: 'Parar a fala (Esc)', usageBtn: 'Consum
         }
     }
 
+    statusLabel(status) {
+        return window.VoiceState ? window.VoiceState.statusLabel(status) : String(status || '');
+    }
+
     updateUserStatus(bubble, message) {
         const statusEl = bubble.querySelector('.message-status');
         if (!statusEl) return;
@@ -1183,7 +1187,7 @@ testTTSBtn: 'Testar voz', stopSpeechBtn: 'Parar a fala (Esc)', usageBtn: 'Consum
         }
         statusEl.className = `message-status ${message.status}`;
         const statusText = statusEl.querySelector('span:last-child');
-        if (statusText) statusText.textContent = message.status.toUpperCase();
+        if (statusText) statusText.textContent = this.statusLabel(message.status);
     }
 
     iconButton(icon, label, cls, size) {
@@ -1235,7 +1239,7 @@ testTTSBtn: 'Testar voz', stopSpeechBtn: 'Parar a fala (Esc)', usageBtn: 'Consum
             }
 
             const statusText = document.createElement('span');
-            statusText.textContent = message.status.toUpperCase();
+            statusText.textContent = this.statusLabel(message.status);
             statusContainer.appendChild(statusText);
             messageMeta.appendChild(statusContainer);
         }
@@ -1554,7 +1558,7 @@ testTTSBtn: 'Testar voz', stopSpeechBtn: 'Parar a fala (Esc)', usageBtn: 'Consum
             await this.updateVoiceActive(true);
         } catch (e) {
             console.error('Failed to start recognition:', e);
-            alert('Failed to start speech recognition');
+            this.toast('Não foi possível iniciar o reconhecimento de voz.', 'danger');
         }
     }
 
