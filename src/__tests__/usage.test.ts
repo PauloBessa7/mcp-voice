@@ -4,6 +4,7 @@ import path from 'path';
 import {
   parseTranscriptLines, summarizeTurn, extractTerminalText, aggregate, UsageTracker,
   initialOffset, readNewLines, sessionIdFromParam, isUserPrompt,
+  normalizeLastAssistantMessage, waitForTranscriptSettle,
 } from '../usage.js';
 import { TestServer } from '../test-utils/test-server.js';
 
@@ -134,6 +135,55 @@ describe('usage: offsets e tracker', () => {
     expect(JSON.parse(lines[0]).cwd).toBe('/x');
     expect(seen).toHaveLength(2);
     expect(tracker.query({ session: 's1' }).aggregates.total.output_tokens).toBe(25);
+  });
+
+  it('corrida: linha final incompleta na primeira leitura e completada logo depois (settle)', async () => {
+    const final = asst('f', [{ type: 'text', text: 'Resposta final no terminal' }], u(1, 9, 50, 0));
+    fs.writeFileSync(tp, [user('oi'), asst('a', [speakUse], u(1, 20, 100, 0))].join('\n') + '\n' + final.slice(0, 40));
+    const tracker = new UsageTracker(usageFile, { pollMs: 20, maxMs: 2000 });
+    setTimeout(() => fs.appendFileSync(tp, final.slice(40) + '\n'), 120);
+    const r = await tracker.handleStop({ transcriptPath: tp, sessionId: 's1', messages: [] });
+    expect(r?.terminalText).toBe('Resposta final no terminal');
+    expect(r?.record?.calls).toBe(2); // o uso da linha final entra neste turno, não no próximo
+  });
+
+  it('sem settle a linha final seria perdida (documenta o bug original)', async () => {
+    const final = asst('f', [{ type: 'text', text: 'x' }]);
+    fs.writeFileSync(tp, user('oi') + '\n' + final.slice(0, 30));
+    const r = await readNewLines(tp, 0);
+    expect(parseTranscriptLines(r.text).map(e => e.type)).toEqual(['user']);
+  });
+
+  it('settle desiste após maxMs se o arquivo nunca termina em \\n', async () => {
+    fs.writeFileSync(tp, user('oi') + '\n{"type":"assi');
+    const t0 = Date.now();
+    expect(await waitForTranscriptSettle(tp, { pollMs: 10, maxMs: 150 })).toBe(false);
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(140);
+  });
+
+  it('last_assistant_message do hook tem prioridade sobre o transcript', async () => {
+    fs.writeFileSync(tp, [user('oi'), asst('a', [speakUse]), asst('b', [{ type: 'text', text: 'do transcript' }])].join('\n') + '\n');
+    const tracker = new UsageTracker(usageFile, { pollMs: 10, maxMs: 500 });
+    const r = await tracker.handleStop({ transcriptPath: tp, sessionId: 's1', messages: [], lastAssistantMessage: '  do hook  ' });
+    expect(r?.terminalText).toBe('do hook');
+  });
+
+  it('last_assistant_message inválido/vazio é ignorado (cai no transcript)', async () => {
+    fs.writeFileSync(tp, [user('oi'), asst('a', [speakUse]), asst('b', [{ type: 'text', text: 'do transcript' }])].join('\n') + '\n');
+    const tracker = new UsageTracker(usageFile, { pollMs: 10, maxMs: 500 });
+    const r = await tracker.handleStop({ transcriptPath: tp, sessionId: 's1', messages: [], lastAssistantMessage: 42 });
+    expect(r?.terminalText).toBe('do transcript');
+  });
+
+  it('normalizeLastAssistantMessage aceita string, {text}, {content} e blocos', () => {
+    expect(normalizeLastAssistantMessage('a')).toBe('a');
+    expect(normalizeLastAssistantMessage({ text: 'b' })).toBe('b');
+    expect(normalizeLastAssistantMessage({ content: 'c' })).toBe('c');
+    expect(normalizeLastAssistantMessage({ content: [{ type: 'text', text: 'd' }, { type: 'tool_use' }, { type: 'text', text: 'e' }] })).toBe('d\n\ne');
+    expect(normalizeLastAssistantMessage({ message: { content: [{ type: 'text', text: 'f' }] } })).toBe('f');
+    expect(normalizeLastAssistantMessage('   ')).toBeUndefined();
+    expect(normalizeLastAssistantMessage(null)).toBeUndefined();
+    expect(normalizeLastAssistantMessage(7)).toBeUndefined();
   });
 
   it('não lança com transcript inexistente', async () => {

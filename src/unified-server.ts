@@ -1158,6 +1158,7 @@ function trackStopUsage(req: Request, session: SessionState): void {
       transcriptPath: body.transcript_path,
       sessionId: session.sessionId,
       cwd: typeof body.cwd === 'string' ? body.cwd : undefined,
+      lastAssistantMessage: body.last_assistant_message,
       messages: session.queue.messages.map(m => ({ id: m.id, role: m.role, text: m.text, timestamp: m.timestamp })),
     }).then((result) => {
       if (!result) return;

@@ -785,6 +785,7 @@ export class TestServer {
           transcriptPath: req.body.transcript_path,
           sessionId: session.sessionId,
           cwd: req.body.cwd,
+          lastAssistantMessage: req.body.last_assistant_message,
           messages: session.queue.messages.map(m => ({ id: m.id, role: m.role, text: m.text, timestamp: m.timestamp })),
         }).then(result => {
           const last = result && session.queue.messages.find(m => m.id === result.assistantMessageId);

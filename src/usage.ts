@@ -267,6 +267,54 @@ export interface StopInput {
   sessionId: string;
   cwd?: string;
   messages: TrackerMessage[];
+  /** Campo `last_assistant_message` do payload do hook Stop (string ou objeto com text/content). */
+  lastAssistantMessage?: unknown;
+}
+
+/** Extrai texto de `last_assistant_message`, aceitando string ou objeto ({text} / {content: string | blocos}). */
+export function normalizeLastAssistantMessage(v: unknown): string | undefined {
+  const fromBlocks = (arr: unknown[]): string =>
+    arr.map(b => (typeof b === 'string' ? b : (b as any)?.type === 'text' && typeof (b as any).text === 'string' ? (b as any).text : '')).filter(Boolean).join('\n\n');
+  let t = '';
+  if (typeof v === 'string') t = v;
+  else if (Array.isArray(v)) t = fromBlocks(v);
+  else if (v && typeof v === 'object') {
+    const o = v as any;
+    if (typeof o.text === 'string') t = o.text;
+    else if (typeof o.content === 'string') t = o.content;
+    else if (Array.isArray(o.content)) t = fromBlocks(o.content);
+    else if (o.message && typeof o.message === 'object') return normalizeLastAssistantMessage(o.message);
+  }
+  t = t.trim();
+  return t || undefined;
+}
+
+export interface SettleOptions { pollMs: number; maxMs: number }
+export const DEFAULT_SETTLE: SettleOptions = { pollMs: 100, maxMs: 2000 };
+
+/** Espera o transcript "assentar": tamanho estável em 2 leituras seguidas e último byte '\n' (máx. maxMs). */
+export async function waitForTranscriptSettle(filePath: string, opts: SettleOptions = DEFAULT_SETTLE): Promise<boolean> {
+  const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+  const deadline = Date.now() + opts.maxMs;
+  let lastSize = -1;
+  let stable = 0;
+  while (true) {
+    try {
+      const st = await fs.promises.stat(filePath);
+      if (st.size === lastSize) stable++; else { stable = 0; lastSize = st.size; }
+      if (stable >= 2) {
+        if (st.size === 0) return true;
+        const fh = await fs.promises.open(filePath, 'r');
+        try {
+          const b = Buffer.alloc(1);
+          await fh.read(b, 0, 1, st.size - 1);
+          if (b[0] === 0x0a) return true;
+        } finally { await fh.close(); }
+      }
+    } catch { return false; }
+    if (Date.now() >= deadline) return false;
+    await sleep(opts.pollMs);
+  }
 }
 
 export interface StopResult {
@@ -283,7 +331,10 @@ export class UsageTracker {
   private loaded = false;
   private listeners: Array<(r: UsageRecord) => void> = [];
 
-  constructor(private filePath: string = process.env.MCP_VOICE_HOOKS_USAGE_FILE || DEFAULT_USAGE_FILE) {}
+  constructor(
+    private filePath: string = process.env.MCP_VOICE_HOOKS_USAGE_FILE || DEFAULT_USAGE_FILE,
+    private settle: SettleOptions = DEFAULT_SETTLE,
+  ) {}
 
   onRecord(cb: (r: UsageRecord) => void) { this.listeners.push(cb); }
 
@@ -332,6 +383,8 @@ export class UsageTracker {
     const tp = input.transcriptPath;
     if (!tp) return null;
 
+    // O Claude Code acabou de gravar a última linha: espera o arquivo assentar antes de ler
+    await waitForTranscriptSettle(tp, this.settle);
     let offset = this.offsets.get(tp);
     if (offset === undefined) offset = await initialOffset(tp);
     const { text, newOffset } = await readNewLines(tp, offset);
@@ -340,7 +393,8 @@ export class UsageTracker {
     if (entries.length === 0) return null;
 
     const summary = summarizeTurn(entries);
-    const terminalText = extractTerminalText(entries);
+    // Preferência: texto final informado pelo próprio hook; senão, o que foi extraído do transcript
+    const terminalText = normalizeLastAssistantMessage(input.lastAssistantMessage) ?? extractTerminalText(entries);
 
     const inWindow = input.messages.filter(m => m.timestamp.getTime() > windowStart);
     const users = inWindow.filter(m => m.role === 'user').map(m => m.text);
