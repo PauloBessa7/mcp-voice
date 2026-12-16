@@ -329,13 +329,14 @@ class MessengerClient {
             }
             btn.querySelector('.vb-label').textContent = label;
         };
-        if (this.voiceControls) this.voiceControls.dataset.state = m.mode;
+        if (this.voiceControls) { this.voiceControls.dataset.state = m.mode; this.voiceControls.dataset.call = String(this.inCall); }
         this.muteBtn.dataset.voiceState = this.currentVoiceState;
         this.muteBtn.setAttribute('aria-pressed', String(m.mode === 'muted'));
         set(this.muteBtn, m.mode === 'muted' ? 'micOff' : 'bars', m.muteLabel);
+        // o botão descreve a AÇÃO do clique
         const muteTip = m.mode === 'muted'
-            ? (this.inCall ? 'Reativar microfone (a chamada continua) (⌘⇧M)' : 'Ativar microfone (⌘⇧M)')
-            : (this.inCall ? 'Mutar microfone — a chamada continua (⌘⇧M)' : 'Mutar microfone (⌘⇧M)');
+            ? (this.inCall ? 'Clique para reativar o microfone — você está mutado na chamada (⌘⇧M)' : 'Clique para ouvir (⌘⇧M)')
+            : (this.inCall ? 'Clique para mutar — a chamada continua (⌘⇧M)' : 'Clique para mutar (⌘⇧M)');
         this.tip(this.muteBtn, muteTip);
         this.callBtn.dataset.active = String(this.inCall);
         set(this.callBtn, this.inCall ? 'phoneOff' : 'phone', m.callLabel);

@@ -82,7 +82,7 @@ const made: any[] = [];
 function clientSetup() {
   const fetchCalls: any[] = [];
   const fetchMock = jest.fn(async (url: string, init?: any) => { fetchCalls.push({ url, init }); return { ok: true, json: async () => ({}) }; });
-  const doc: any = { addEventListener: jest.fn(), createElement: () => ({}), title: 'Voice Mode', hidden: false, getElementById: () => null };
+  const doc: any = { addEventListener: jest.fn(), createElement: () => ({}), title: 'Voice Mode', hidden: false, getElementById: () => null, querySelectorAll: () => [] };
   const w: any = { speechSynthesis: { cancel: jest.fn(), speak: jest.fn() }, VoiceState: V };
   const context = vm.createContext({ document: doc, window: w, Date, console, setTimeout, clearTimeout, setInterval, clearInterval, fetch: fetchMock,
     SpeechSynthesisUtterance: function() {}, WebSocket: { OPEN: 1 } });
@@ -100,7 +100,7 @@ function clientSetup() {
   });
   client.audioPlayer.unlock = jest.fn(async () => {});
   made.push(client);
-  return { client, fetchCalls, recognition, doc };
+  return { client, fetchCalls, recognition, doc, proto: (context as any).Client.prototype };
 }
 
 describe('mutar e chamada (R1-A2)', () => {
@@ -280,5 +280,55 @@ describe('onda de áudio legível e estado sem triplicar (R2-A2)', () => {
     expect(vis({ inCall: true })).toBe(false);
     expect(vis({ micOpen: true, claudeState: 'processing' })).toBe(true);
     expect(vis({ claudeState: 'speaking' })).toBe(true);
+  });
+});
+
+describe('mutar é ação, neutro; âmbar só em alerta (R2-A3)', () => {
+  it('rótulo do botão: Mutado em repouso, "Mutado na chamada" quando mutado durante a chamada', () => {
+    expect(V.describeState({ ...base }).muteLabel).toBe('Mutado');
+    expect(V.describeState({ ...base, micOpen: true, inCall: true, captureMuted: true }).muteLabel).toBe('Mutado na chamada');
+    expect(V.describeState({ ...base, micOpen: true }).muteLabel).toBe('Ouvindo');
+  });
+
+  function render(state: any) {
+    const { client, proto } = clientSetup();
+    const part = () => ({ dataset: {} as any, innerHTML: '', textContent: '' });
+    const btn = () => { const ic = part(), lb = part(); return { dataset: {} as any, attrs: {} as any, title: '', ic, lb, setAttribute(k: string, v: string) { this.attrs[k] = v; }, querySelector(q: string) { return q === '.vb-ic' ? ic : lb; } }; };
+    Object.assign(client, { muteBtn: btn(), callBtn: btn(), voiceControls: { dataset: {} as any }, baseTitle: 'x', unseenCount: 0, currentVoiceState: 'inactive' }, state);
+    for (const m of ['renderVoiceControls', 'voiceModel', 'tip', 'updateTitle', 'updateFavicon', 'updateLevelBars']) client[m] = proto[m];
+    client.renderVoiceControls();
+    return client;
+  }
+
+  it('repouso: neutro, tooltip "Clique para ouvir", aria-pressed=true, sem marca de chamada', () => {
+    const c = render({});
+    expect(c.voiceControls.dataset.state).toBe('muted');
+    expect(c.voiceControls.dataset.call).toBe('false'); // o CSS só pinta âmbar com data-call=true
+    expect(c.muteBtn.title).toBe('Clique para ouvir (⌘⇧M)');
+    expect(c.muteBtn.attrs['aria-label']).toBe('Clique para ouvir (⌘⇧M)');
+    expect(c.muteBtn.attrs['aria-pressed']).toBe('true');
+    expect(c.muteBtn.lb.textContent).toBe('Mutado');
+  });
+
+  it('ouvindo: "Clique para mutar", aria-pressed=false', () => {
+    const c = render({ isListening: true });
+    expect(c.muteBtn.title).toBe('Clique para mutar (⌘⇧M)');
+    expect(c.muteBtn.attrs['aria-pressed']).toBe('false');
+    expect(c.muteBtn.lb.textContent).toBe('Ouvindo');
+  });
+
+  it('mutado durante a chamada: âmbar (data-state=muted + data-call=true) e "Mutado na chamada"', () => {
+    const c = render({ isListening: true, inCall: true, captureMuted: true });
+    expect(c.voiceControls.dataset.state).toBe('muted');
+    expect(c.voiceControls.dataset.call).toBe('true');
+    expect(c.muteBtn.lb.textContent).toBe('Mutado na chamada');
+    expect(c.muteBtn.title).toContain('reativar');
+    expect(c.muteBtn.attrs['aria-pressed']).toBe('true');
+  });
+
+  it('na chamada com microfone aberto: tooltip diz que a chamada continua', () => {
+    const c = render({ isListening: true, inCall: true });
+    expect(c.muteBtn.title).toBe('Clique para mutar — a chamada continua (⌘⇧M)');
+    expect(c.callBtn.dataset.active).toBe('true');
   });
 });

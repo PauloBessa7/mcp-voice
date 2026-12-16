@@ -400,7 +400,8 @@
         .voice-btn .vb-ic { display: inline-flex; min-width: 18px; height: 28px; align-items: center; justify-content: center; flex-shrink: 0; }
         .voice-btn .vb-label { width: 56px; text-align: left; overflow: hidden; text-overflow: clip; font-variant-numeric: tabular-nums; }
         .call-btn .vb-label { width: 62px; }
-        .mute-btn { width: 128px; }
+        .mute-btn { width: 164px; }
+        .mute-btn .vb-label { width: 106px; }
         .call-btn { width: 108px; color: var(--ok); border-color: var(--ok); }
         .call-btn:hover { background: var(--surface-2); color: var(--ok); }
         .call-btn[data-active="true"] { background: var(--danger); border-color: var(--danger); color: #fff; }
@@ -410,7 +411,8 @@
         .voice-controls[data-state="muted"] .mute-btn { background: var(--surface-2); color: var(--text-muted); }
         .voice-controls[data-state="listening"] .mute-btn, .voice-controls[data-state="call"] .mute-btn { background: var(--ok); border-color: var(--ok); color: #fff; }
         :root[data-theme="dark"] .voice-controls[data-state="listening"] .mute-btn, :root[data-theme="dark"] .voice-controls[data-state="call"] .mute-btn { color: #0f1115; }
-        .mute-btn[data-voice-state="processing"], .mute-btn[data-voice-state="speaking"] { box-shadow: inset 0 0 0 2px var(--warn); }
+        /* âmbar só em alerta: mutado DURANTE a chamada (o outro lado não ouve) */
+        .voice-controls[data-state="muted"][data-call="true"] .mute-btn { background: transparent; border-color: var(--warn); color: var(--warn); }
         .voice-controls[data-state="listening"] .mute-btn, .voice-controls[data-state="call"] .mute-btn { animation: pillRing 1.8s ease-out infinite; }
         .call-confirm { position: absolute; right: 16px; bottom: 100%; margin-bottom: 6px; display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow-md); font-size: 12.5px; z-index: 130; }
         .call-confirm[hidden] { display: none; }

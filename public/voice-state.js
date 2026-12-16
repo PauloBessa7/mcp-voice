@@ -36,7 +36,7 @@
             label: label,
             // o botão já mostra ouvindo/chamada/mutado: a pílula é só para o que ele não mostra
             pillVisible: key === 'speaking' || key === 'processing',
-            muteLabel: mode === 'muted' ? 'Mutado' : 'Ouvindo',
+            muteLabel: mode === 'muted' ? (s.inCall ? 'Mutado na chamada' : 'Mutado') : 'Ouvindo',
             callLabel: s.inCall ? t : 'Chamada',
         };
     }
