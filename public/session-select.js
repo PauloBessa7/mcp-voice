@@ -25,6 +25,56 @@
         return selectedKey;
     }
 
+    // Servidor/waiter ativo nesta sessão (R1-T1: serverRunning; antes dele, waiterAlive).
+    function isServerRunning(s) {
+        if (!s) return false;
+        return s.serverRunning != null ? !!s.serverRunning : !!s.waiterAlive;
+    }
+
+    // "agora", "há 3 min", "há 2 h", "há 1 d" a partir de um ISO/ms.
+    function relativeTime(when, now) {
+        if (!when) return '';
+        const t = typeof when === 'number' ? when : new Date(when).getTime();
+        if (!Number.isFinite(t)) return '';
+        const sec = Math.max(0, Math.round(((now == null ? Date.now() : now) - t) / 1000));
+        if (sec < 45) return 'agora';
+        const min = Math.round(sec / 60);
+        if (min < 60) return 'há ' + min + ' min';
+        const h = Math.round(min / 60);
+        if (h < 24) return 'há ' + h + ' h';
+        return 'há ' + Math.round(h / 24) + ' d';
+    }
+
+    function sessionInitial(label) {
+        const m = String(label || '').match(/[\p{L}\p{N}]/u);
+        return m ? m[0].toUpperCase() : '?';
+    }
+
+    // Agrupa: principais (ordem recebida) com seus subagentes aninhados por sessionId.
+    function groupSessions(list) {
+        const mains = [];
+        const subs = {};
+        (list || []).forEach(function (s) {
+            if (s.agentId) (subs[s.sessionId] = subs[s.sessionId] || []).push(s);
+            else mains.push(s);
+        });
+        const groups = mains.map(function (m) { return { main: m, subs: subs[m.sessionId] || [] }; });
+        Object.keys(subs).forEach(function (sid) {
+            if (!mains.some(function (m) { return m.sessionId === sid; })) groups.push({ main: null, subs: subs[sid] });
+        });
+        return groups;
+    }
+
+    // Próximo item em foco para ↑/↓ (circular não: para nas pontas).
+    function nextFocusIndex(count, current, key) {
+        if (!count) return -1;
+        if (key === 'Home') return 0;
+        if (key === 'End') return count - 1;
+        if (current < 0) return 0;
+        return Math.max(0, Math.min(count - 1, current + (key === 'ArrowDown' ? 1 : -1)));
+    }
+
     root.resolveSelectedSession = resolveSelectedSession;
-    if (typeof module !== 'undefined' && module.exports) module.exports = { resolveSelectedSession };
+    root.SessionUtils = { isServerRunning: isServerRunning, relativeTime: relativeTime, sessionInitial: sessionInitial, groupSessions: groupSessions, nextFocusIndex: nextFocusIndex };
+    if (typeof module !== 'undefined' && module.exports) module.exports = { resolveSelectedSession, ...root.SessionUtils };
 })(typeof window !== 'undefined' ? window : globalThis);

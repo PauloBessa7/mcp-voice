@@ -135,7 +135,10 @@ class MessengerClient {
         this.sessionSidebar = document.getElementById('sessionSidebar');
         this.sessionList = document.getElementById('sessionList');
         this.sidebarOpenBtn = document.getElementById('sidebarOpenBtn');
-        this.sidebarCloseBtn = document.getElementById('sidebarCloseBtn');
+        this.sidebarToggleBtn = document.getElementById('sidebarToggleBtn');
+        this.headerState = document.getElementById('headerState');
+        this.expandedGroups = new Set(); // sessionIds com subagentes visíveis
+        this.narrowMq = window.matchMedia ? window.matchMedia('(max-width: 899px)') : { matches: false, addEventListener() {} };
         this.backgroundEnforcementToggle = document.getElementById('backgroundEnforcementToggle');
 
         // State
@@ -243,6 +246,8 @@ class MessengerClient {
                     this.stopReplyPlayback();
                 } else if (data.type === 'waitStatus') {
                     this.handleWaitStatus(data.isWaiting);
+                } else if (data.type === 'sessions-changed') {
+                    this.loadSessions();
                 } else if (data.type === 'waiter-status') {
                     this.handleWaiterStatus(data);
                 } else if (data.type === 'usage-update' || data.type === 'statusline-update') {
@@ -325,7 +330,7 @@ class MessengerClient {
     hydrateIcons() {
         const Icons = window.Icons;
         const defaults = {
-            sidebarOpenBtn: 'Sessões (⌘[ e ⌘])', settingsToggleHeader: 'Configurações', themeBtn: 'Alternar tema claro/escuro',
+            sidebarOpenBtn: 'Abrir sessões', sidebarToggleBtn: 'Recolher sessões (⌘B)', settingsToggleHeader: 'Configurações', themeBtn: 'Alternar tema claro/escuro',
             micBtn: 'Microfone (⌘⇧M)', testTTSBtn: 'Testar voz', stopSpeechBtn: 'Parar a fala (Esc)', usageBtn: 'Consumo (⌘.)',
             attachBtn: 'Anexar arquivo (ou cole / arraste)',
         };
@@ -389,6 +394,7 @@ class MessengerClient {
         if (action === 'toggle-mic') this.toggleVoiceDictation();
         else if (action === 'stop-speech') this.stopSpeech();
         else if (action === 'focus-input') { this.messageInput.focus(); }
+        else if (action === 'toggle-sidebar') this.toggleSidebar();
         else if (action === 'toggle-usage') { if (this.usagePanel) this.usagePanel.toggle(); }
         else if (action === 'prev-session' || action === 'next-session') {
             const keys = this.visibleMainSessions().map(s => s.key);
@@ -498,59 +504,96 @@ class MessengerClient {
         const session = this.sessions.find(x => x.key === data.sessionKey);
         if (!session) return;
         session.waiterAlive = !!data.alive;
+        if ('serverRunning' in session) session.serverRunning = !!data.alive || session.serverRunning;
         this.renderSessionList();
     }
 
+    get isNarrow() { return !!this.narrowMq.matches; }
+
     initializeSessionSidebar() {
-        if (this.sidebarOpenBtn) {
-            this.sidebarOpenBtn.addEventListener('click', () => this.toggleSidebar());
-        }
-        // Clicar fora da lista (que sobrepõe a conversa) fecha
+        const sb = this.sessionSidebar;
+        if (sb && localStorage.getItem('sidebarCollapsed') === 'true') sb.classList.add('collapsed');
+        this.syncSidebarToggle();
+        if (this.sidebarToggleBtn) this.sidebarToggleBtn.addEventListener('click', () => this.toggleSidebar());
+        if (this.sidebarOpenBtn) this.sidebarOpenBtn.addEventListener('click', () => this.toggleSidebar());
+        // overlay (<900px): clicar fora fecha
         document.addEventListener('mousedown', (e) => {
-            if (!this.sessionSidebar || this.sessionSidebar.classList.contains('collapsed')) return;
-            if (this.sessionSidebar.contains(e.target) || (this.sidebarOpenBtn && this.sidebarOpenBtn.contains(e.target))) return;
+            if (!sb || !this.isNarrow || !sb.classList.contains('overlay-open')) return;
+            if (sb.contains(e.target) || (this.sidebarOpenBtn && this.sidebarOpenBtn.contains(e.target))) return;
             this.toggleSidebar(false);
         });
-        if (this.sidebarCloseBtn) {
-            this.sidebarCloseBtn.addEventListener('click', () => this.toggleSidebar(false));
-        }
-        // Delegated click handler on sessionList — survives innerHTML replacement
+        if (this.narrowMq.addEventListener) this.narrowMq.addEventListener('change', () => {
+            if (sb) sb.classList.remove('overlay-open');
+            this.syncSidebarToggle();
+        });
         if (this.sessionList) {
             this.sessionList.addEventListener('click', (e) => {
+                const expand = e.target.closest('.session-expand');
+                if (expand) {
+                    e.stopPropagation();
+                    const sid = expand.dataset.group;
+                    if (this.expandedGroups.has(sid)) this.expandedGroups.delete(sid); else this.expandedGroups.add(sid);
+                    this.renderSessionList();
+                    return;
+                }
                 const item = e.target.closest('.session-item');
                 if (!item) return;
                 const key = item.dataset.sessionKey;
-                if (key && key !== this.selectedSessionKey) {
-                    this.switchActiveSession(key);
+                if (key && key !== this.selectedSessionKey) this.switchActiveSession(key);
+                if (this.isNarrow) this.toggleSidebar(false);
+            });
+            // ↑/↓/Home/End movem o foco; Enter/Espaço selecionam
+            this.sessionList.addEventListener('keydown', (e) => {
+                const items = Array.from(this.sessionList.querySelectorAll('.session-item'));
+                if (e.key === 'Enter' || e.key === ' ') {
+                    const item = e.target.closest && e.target.closest('.session-item');
+                    if (item && e.target === item) { e.preventDefault(); item.click(); }
+                    return;
                 }
-                this.toggleSidebar(false);
+                if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+                e.preventDefault();
+                const idx = window.SessionUtils.nextFocusIndex(items.length, items.indexOf(document.activeElement), e.key);
+                if (idx >= 0) items[idx].focus();
             });
         }
-        // Background enforcement toggle
         if (this.backgroundEnforcementToggle) {
-            // Load saved preference from localStorage, then sync with server
             const saved = localStorage.getItem('backgroundVoiceEnforcement');
             if (saved !== null) {
                 this.backgroundEnforcementToggle.checked = saved === 'true';
                 this.updateBackgroundEnforcement(saved === 'true');
             } else {
-                // Load from server on first visit
                 this.loadBackgroundEnforcement();
             }
-            this.backgroundEnforcementToggle.addEventListener('change', (e) => {
-                const enabled = e.target.checked;
-                this.updateBackgroundEnforcement(enabled);
-            });
+            this.backgroundEnforcementToggle.addEventListener('change', (e) => this.updateBackgroundEnforcement(e.target.checked));
         }
-        // Load sessions immediately
         this.loadSessions();
     }
 
+    // Desktop: recolhe/expande (persistido). <900px: abre/fecha o overlay.
     toggleSidebar(open) {
-        if (!this.sessionSidebar) return;
-        const willOpen = open === undefined ? this.sessionSidebar.classList.contains('collapsed') : open;
-        this.sessionSidebar.classList.toggle('collapsed', !willOpen);
-        if (this.sidebarOpenBtn) this.sidebarOpenBtn.setAttribute('aria-expanded', String(willOpen));
+        const sb = this.sessionSidebar;
+        if (!sb) return;
+        if (this.isNarrow) {
+            const willOpen = open === undefined ? !sb.classList.contains('overlay-open') : open;
+            sb.classList.toggle('overlay-open', willOpen);
+        } else {
+            const collapse = open === undefined ? !sb.classList.contains('collapsed') : !open;
+            sb.classList.toggle('collapsed', collapse);
+            localStorage.setItem('sidebarCollapsed', String(collapse));
+        }
+        this.syncSidebarToggle();
+    }
+
+    syncSidebarToggle() {
+        const sb = this.sessionSidebar;
+        if (!sb) return;
+        const expanded = this.isNarrow ? sb.classList.contains('overlay-open') : !sb.classList.contains('collapsed');
+        if (this.sidebarToggleBtn) {
+            this.sidebarToggleBtn.setAttribute('aria-expanded', String(expanded));
+            if (window.Icons) this.sidebarToggleBtn.innerHTML = window.Icons.icon(expanded ? 'chevronLeft' : 'chevronRight', 18);
+            this.tip(this.sidebarToggleBtn, (expanded ? 'Recolher sessões' : 'Expandir sessões') + ' (⌘B)');
+        }
+        if (this.sidebarOpenBtn) this.sidebarOpenBtn.setAttribute('aria-expanded', String(expanded));
     }
 
     async loadSessions() {
@@ -589,66 +632,66 @@ class MessengerClient {
 
     renderSessionList() {
         if (!this.sessionList) return;
+        const U = window.SessionUtils;
 
         if (this.sessions.length === 0) {
             this.sessionList.innerHTML = '<div class="session-empty">Nenhuma sessão conectada</div>';
+            this._sessionHtml = null;
+            this.renderHeaderSession();
             return;
         }
 
-        // Hide default session when real sessions exist (unless it's active or has content)
         const hasRealSessions = this.sessions.some(s => s.sessionId !== 'default');
-        const visibleSessions = hasRealSessions
-            ? this.sessions.filter(s => {
-                if (s.sessionId === 'default') {
-                    return s.isActive || (s.messageCount || 0) > 0 || s.utteranceCount > 0;
-                }
-                return true;
-            })
+        const visible = hasRealSessions
+            ? this.sessions.filter(s => s.sessionId !== 'default' || s.isActive || (s.messageCount || 0) > 0 || s.utteranceCount > 0)
             : this.sessions;
 
-        // Group sessions by sessionId
-        const groups = {};
-        for (const session of visibleSessions) {
-            const sid = session.sessionId;
-            if (!groups[sid]) groups[sid] = [];
-            groups[sid].push(session);
-        }
+        const selected = this.sessions.find(s => s.key === this.selectedSessionKey);
+        if (selected && selected.agentId) this.expandedGroups.add(selected.sessionId);
+
+        const row = (session, subCount) => {
+            const isActive = session.key === this.selectedSessionKey;
+            const isSub = !!session.agentId;
+            const label = this.sessionDisplayLabel(session);
+            const pending = Math.max(this.unreadCounts[session.key] || 0, session.pendingCount || 0);
+            const alive = U.isServerRunning(session);
+            const sub = U.relativeTime(session.lastActivity || session.lastHookAt);
+            const classes = ['session-item'];
+            if (isActive) classes.push('active');
+            if (isSub) classes.push('sub-agent');
+            const dotTip = alive ? 'Servidor ouvindo nesta sessão' : 'Sem waiter';
+            let html = `<div class="${classes.join(' ')}" role="listitem" tabindex="0" data-session-key="${this.escapeHtml(session.key).replace(/"/g, '&quot;')}" title="${this.escapeHtml(label)} — ${dotTip}"${isActive ? ' aria-current="true"' : ''}>`;
+            html += `<span class="session-avatar" aria-hidden="true">${this.escapeHtml(U.sessionInitial(label))}<span class="waiter-dot${alive ? ' alive' : ''}" title="${dotTip}"></span></span>`;
+            html += `<span class="session-text"><span class="session-label">${this.escapeHtml(label)}</span>`;
+            html += `<span class="session-sub">${this.escapeHtml(sub || (alive ? 'ouvindo' : ''))}</span></span>`;
+            if (subCount) {
+                const open = this.expandedGroups.has(session.sessionId);
+                const t = `${open ? 'Recolher' : 'Mostrar'} ${subCount} agente(s)`;
+                html += `<button type="button" class="session-expand" data-group="${this.escapeHtml(session.sessionId)}" aria-expanded="${open}" aria-label="${t}" title="${t}">${window.Icons ? window.Icons.icon('chevronRight', 14) : '▸'}</button>`;
+            }
+            if (pending > 0) html += `<span class="session-badge" title="pendentes">${pending}</span>`;
+            return html + '</div>';
+        };
 
         let html = '';
-        for (const [sessionId, members] of Object.entries(groups)) {
+        U.groupSessions(visible).forEach((g) => {
             html += '<div class="session-group">';
-            // Sort: main agent first, then sub-agents
-            members.sort((a, b) => {
-                if (!a.agentId && b.agentId) return -1;
-                if (a.agentId && !b.agentId) return 1;
-                return 0;
-            });
-
-            for (const session of members) {
-                const isActive = session.key === this.selectedSessionKey;
-                const isSubAgent = !!session.agentId;
-                const label = this.sessionDisplayLabel(session);
-                const unread = Math.max(this.unreadCounts[session.key] || 0, session.pendingCount || 0);
-
-                const classes = ['session-item'];
-                if (isActive) classes.push('active');
-                if (isSubAgent) classes.push('sub-agent');
-
-                html += `<div class="${classes.join(' ')}" data-session-key='${session.key.replace(/'/g, "&#39;")}' title="${this.escapeHtml(session.key)}">`;
-                if (!isSubAgent) {
-                    const alive = !!session.waiterAlive;
-                    html += `<span class="waiter-dot${alive ? ' alive' : ''}" title="${alive ? 'Claude ouvindo' : 'sem waiter — fale para tentar acordar'}"></span>`;
-                }
-                html += `<span class="session-label">${this.escapeHtml(label)}</span>`;
-                if (unread > 0) {
-                    html += `<span class="session-badge" title="pendentes">${unread}</span>`;
-                }
-                html += '</div>';
-            }
+            if (g.main) html += row(g.main, g.subs.length);
+            if (!g.main || this.expandedGroups.has(g.main.sessionId)) g.subs.forEach(sub => { html += row(sub, 0); });
             html += '</div>';
-        }
+        });
 
-        this.sessionList.innerHTML = html;
+        // Só mexe no DOM se algo mudou (preserva o foco do teclado)
+        if (html !== this._sessionHtml) {
+            const ae = document.activeElement;
+            const focusKey = ae && this.sessionList.contains(ae) && ae.dataset ? ae.dataset.sessionKey : null;
+            this._sessionHtml = html;
+            this.sessionList.innerHTML = html;
+            if (focusKey) {
+                const again = Array.from(this.sessionList.querySelectorAll('.session-item')).find(el => el.dataset.sessionKey === focusKey);
+                if (again) again.focus();
+            }
+        }
         this.renderHeaderSession();
     }
 
@@ -657,16 +700,16 @@ class MessengerClient {
         return session.label || this.formatSessionLabel(session.sessionId);
     }
 
-    // Nome da sessão selecionada + ponto "Claude ouvindo" no cabeçalho
+    // Barra superior: nome da sessão atual + ponto do waiter + estado
     renderHeaderSession() {
         if (!this.currentSessionLabel) return;
         const session = this.sessions.find(x => x.key === this.selectedSessionKey);
         const label = session ? this.sessionDisplayLabel(session) : 'Sessões';
         this.currentSessionLabel.textContent = label;
-        const alive = !!(session && session.waiterAlive);
-        if (this.headerWaiterDot) this.headerWaiterDot.classList.toggle('alive', alive);
-        if (this.sidebarOpenBtn) {
-            this.tip(this.sidebarOpenBtn, `${label} — ${alive ? 'Claude ouvindo' : 'sem waiter — fale para tentar acordar'} (⌘[ e ⌘])`);
+        const alive = window.SessionUtils.isServerRunning(session);
+        if (this.headerWaiterDot) {
+            this.headerWaiterDot.classList.toggle('alive', alive);
+            this.headerWaiterDot.title = alive ? 'Servidor ouvindo nesta sessão' : 'Sem waiter';
         }
     }
 

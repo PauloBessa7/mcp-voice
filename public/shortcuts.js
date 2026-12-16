@@ -7,7 +7,7 @@
     }
 
     /**
-     * Retorna 'toggle-mic' | 'stop-speech' | 'focus-input' | 'toggle-usage' | 'prev-session' | 'next-session' | null.
+     * Retorna 'toggle-mic' | 'stop-speech' | 'focus-input' | 'toggle-usage' | 'toggle-sidebar' | 'prev-session' | 'next-session' | null.
      * ctx.speaking: há fala tocando. Esc só age quando algo está falando (e nunca atrapalha
      * quem digita sem fala em curso). Teclas simples (sem ⌘/Ctrl) ficam fora de campos de texto.
      */
@@ -19,6 +19,7 @@
         if (mod && e.shiftKey && key.toLowerCase() === 'm') return 'toggle-mic';
         if (mod && !e.shiftKey) {
             if (key.toLowerCase() === 'k') return 'focus-input';
+            if (key.toLowerCase() === 'b') return 'toggle-sidebar';
             if (key === '.') return 'toggle-usage';
             if (key === '[') return 'prev-session';
             if (key === ']') return 'next-session';
