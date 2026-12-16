@@ -1,0 +1,399 @@
+// Histórico de consumo de tokens por turno + extração do texto final do terminal.
+// Fonte da verdade: o transcript JSONL do Claude Code (transcript_path do hook).
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { randomUUID } from 'crypto';
+
+export interface UsageRecord {
+  id: string;
+  timestamp: string;
+  sessionId: string;
+  cwd?: string;
+  models: string[];
+  calls: number;
+  input_tokens: number;
+  cache_read_input_tokens: number;
+  cache_creation_input_tokens: number;
+  output_tokens: number;
+  sidechain_calls: number;
+  sidechain_input_tokens: number;
+  sidechain_cache_read_input_tokens: number;
+  sidechain_cache_creation_input_tokens: number;
+  sidechain_output_tokens: number;
+  userText?: string;
+  spokenText?: string;
+  assistantMessageId?: string;
+}
+
+export interface TurnSummary {
+  calls: number;
+  input_tokens: number;
+  cache_read_input_tokens: number;
+  cache_creation_input_tokens: number;
+  output_tokens: number;
+  sidechain_calls: number;
+  sidechain_input_tokens: number;
+  sidechain_cache_read_input_tokens: number;
+  sidechain_cache_creation_input_tokens: number;
+  sidechain_output_tokens: number;
+  models: string[];
+}
+
+export interface TranscriptEntry {
+  type?: string;
+  isSidechain?: boolean;
+  isMeta?: boolean;
+  timestamp?: string;
+  message?: any;
+  [k: string]: unknown;
+}
+
+export const DEFAULT_USAGE_FILE = path.join(os.homedir(), '.mcp-voice-hooks', 'usage.jsonl');
+const TAIL_BYTES = 4 * 1024 * 1024;
+
+/** Interpreta linhas JSONL, ignorando as vazias/malformadas. */
+export function parseTranscriptLines(text: string): TranscriptEntry[] {
+  const out: TranscriptEntry[] = [];
+  for (const line of text.split('\n')) {
+    const t = line.trim();
+    if (!t) continue;
+    try {
+      const obj = JSON.parse(t);
+      if (obj && typeof obj === 'object') out.push(obj);
+    } catch {
+      // linha parcial/corrompida: ignora
+    }
+  }
+  return out;
+}
+
+/** É o prompt de um usuário (não um tool_result nem meta)? */
+export function isUserPrompt(e: TranscriptEntry): boolean {
+  if (e.type !== 'user' || e.isSidechain || e.isMeta) return false;
+  const c = e.message?.content;
+  if (typeof c === 'string') return c.trim().length > 0;
+  if (Array.isArray(c)) {
+    if (c.some((b: any) => b?.type === 'tool_result')) return false;
+    return c.some((b: any) => b?.type === 'text' && typeof b.text === 'string' && b.text.trim());
+  }
+  return false;
+}
+
+/**
+ * Offset inicial para um transcript visto pela primeira vez: início da última
+ * mensagem do usuário (preenche só o turno atual, sem retroativo do histórico).
+ * Se nada for achado na cauda do arquivo, começa do fim.
+ */
+export async function initialOffset(filePath: string): Promise<number> {
+  const fh = await fs.promises.open(filePath, 'r');
+  try {
+    const { size } = await fh.stat();
+    const start = Math.max(0, size - TAIL_BYTES);
+    const buf = Buffer.alloc(size - start);
+    await fh.read(buf, 0, buf.length, start);
+    // linhas completas com seus offsets absolutos
+    const lines: { off: number; text: string }[] = [];
+    let pos = 0;
+    if (start > 0) {
+      const nl = buf.indexOf(0x0a);
+      if (nl === -1) return size;
+      pos = nl + 1;
+    }
+    while (pos < buf.length) {
+      const nl = buf.indexOf(0x0a, pos);
+      if (nl === -1) break; // linha final incompleta
+      lines.push({ off: start + pos, text: buf.toString('utf8', pos, nl) });
+      pos = nl + 1;
+    }
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const parsed = parseTranscriptLines(lines[i].text)[0];
+      if (parsed && isUserPrompt(parsed)) return lines[i].off;
+    }
+    return size;
+  } finally {
+    await fh.close();
+  }
+}
+
+/** Lê as linhas completas a partir de `offset`. A linha final incompleta fica para a próxima leitura. */
+export async function readNewLines(filePath: string, offset: number): Promise<{ text: string; newOffset: number }> {
+  const fh = await fs.promises.open(filePath, 'r');
+  try {
+    const { size } = await fh.stat();
+    if (size < offset) offset = 0; // arquivo truncado/rotacionado
+    if (size === offset) return { text: '', newOffset: offset };
+    const buf = Buffer.alloc(size - offset);
+    await fh.read(buf, 0, buf.length, offset);
+    const lastNl = buf.lastIndexOf(0x0a);
+    if (lastNl === -1) return { text: '', newOffset: offset };
+    return { text: buf.toString('utf8', 0, lastNl + 1), newOffset: offset + lastNl + 1 };
+  } finally {
+    await fh.close();
+  }
+}
+
+const num = (v: unknown): number => (typeof v === 'number' && isFinite(v) ? v : 0);
+
+/** Soma o uso das chamadas ao modelo, deduplicando por message.id (campo a campo, pelo maior valor). */
+export function summarizeTurn(entries: TranscriptEntry[]): TurnSummary {
+  const byId = new Map<string, { side: boolean; model?: string; u: Record<string, number> }>();
+  let anon = 0;
+  for (const e of entries) {
+    if (e.type !== 'assistant') continue;
+    const usage = e.message?.usage;
+    if (!usage) continue;
+    const model = e.message?.model;
+    if (model === '<synthetic>') continue;
+    const id = e.message?.id || `anon-${anon++}`;
+    const cur = byId.get(id) || { side: !!e.isSidechain, model, u: {} as Record<string, number> };
+    for (const k of ['input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'output_tokens']) {
+      cur.u[k] = Math.max(cur.u[k] || 0, num(usage[k]));
+    }
+    byId.set(id, cur);
+  }
+  const s: TurnSummary = {
+    calls: 0, input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0,
+    sidechain_calls: 0, sidechain_input_tokens: 0, sidechain_cache_read_input_tokens: 0,
+    sidechain_cache_creation_input_tokens: 0, sidechain_output_tokens: 0, models: [],
+  };
+  const models = new Set<string>();
+  for (const c of byId.values()) {
+    if (c.model) models.add(c.model);
+    if (c.side) {
+      s.sidechain_calls++;
+      s.sidechain_input_tokens += c.u.input_tokens || 0;
+      s.sidechain_cache_read_input_tokens += c.u.cache_read_input_tokens || 0;
+      s.sidechain_cache_creation_input_tokens += c.u.cache_creation_input_tokens || 0;
+      s.sidechain_output_tokens += c.u.output_tokens || 0;
+    } else {
+      s.calls++;
+      s.input_tokens += c.u.input_tokens || 0;
+      s.cache_read_input_tokens += c.u.cache_read_input_tokens || 0;
+      s.cache_creation_input_tokens += c.u.cache_creation_input_tokens || 0;
+      s.output_tokens += c.u.output_tokens || 0;
+    }
+  }
+  s.models = [...models];
+  return s;
+}
+
+/**
+ * Texto final do terminal: blocos `text` das mensagens do assistente (fora de subagentes)
+ * depois do último tool_use `speak` do turno; sem `speak`, todos os blocos de texto do turno.
+ */
+export function extractTerminalText(entries: TranscriptEntry[]): string | undefined {
+  const main = entries.filter(e => e.type === 'assistant' && !e.isSidechain && Array.isArray(e.message?.content));
+  let lastSpeak = -1;
+  main.forEach((e, i) => {
+    if (e.message.content.some((b: any) => b?.type === 'tool_use' && typeof b.name === 'string' && /(^|__)speak$/.test(b.name))) {
+      lastSpeak = i;
+    }
+  });
+  const parts: string[] = [];
+  for (let i = lastSpeak + 1; i < main.length; i++) {
+    for (const b of main[i].message.content) {
+      if (b?.type === 'text' && typeof b.text === 'string' && b.text.trim()) parts.push(b.text.trim());
+    }
+  }
+  const text = parts.join('\n\n').trim();
+  return text || undefined;
+}
+
+export interface Totals {
+  turns: number;
+  calls: number;
+  input_tokens: number;
+  cache_read_input_tokens: number;
+  cache_creation_input_tokens: number;
+  output_tokens: number;
+  sidechain_output_tokens: number;
+}
+
+function emptyTotals(): Totals {
+  return { turns: 0, calls: 0, input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0, sidechain_output_tokens: 0 };
+}
+
+function addTotals(t: Totals, r: UsageRecord) {
+  t.turns++;
+  t.calls += r.calls;
+  t.input_tokens += r.input_tokens;
+  t.cache_read_input_tokens += r.cache_read_input_tokens;
+  t.cache_creation_input_tokens += r.cache_creation_input_tokens;
+  t.output_tokens += r.output_tokens;
+  t.sidechain_output_tokens += r.sidechain_output_tokens || 0;
+}
+
+export function localDay(iso: string): string {
+  const d = new Date(iso);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+export function aggregate(records: UsageRecord[]) {
+  const total = emptyTotals();
+  const bySession: Record<string, Totals> = {};
+  const byDay: Record<string, Totals> = {};
+  for (const r of records) {
+    addTotals(total, r);
+    addTotals((bySession[r.sessionId] ||= emptyTotals()), r);
+    addTotals((byDay[localDay(r.timestamp)] ||= emptyTotals()), r);
+  }
+  return { total, bySession, byDay };
+}
+
+/** Aceita session id puro ou a chave composta JSON.stringify([sessionId, agentId]). */
+export function sessionIdFromParam(param: string): string {
+  if (param.startsWith('[')) {
+    try {
+      const arr = JSON.parse(param);
+      if (Array.isArray(arr) && typeof arr[0] === 'string') return arr[0];
+    } catch { /* usa como está */ }
+  }
+  return param;
+}
+
+const clip = (s: string, n = 200) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
+
+export interface TrackerMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  timestamp: Date;
+}
+
+export interface StopInput {
+  transcriptPath?: string;
+  sessionId: string;
+  cwd?: string;
+  messages: TrackerMessage[];
+}
+
+export interface StopResult {
+  record?: UsageRecord;
+  terminalText?: string;
+  assistantMessageId?: string;
+}
+
+export class UsageTracker {
+  private offsets = new Map<string, number>();
+  private chains = new Map<string, Promise<unknown>>();
+  private lastStopAt = new Map<string, number>();
+  private records: UsageRecord[] = [];
+  private loaded = false;
+  private listeners: Array<(r: UsageRecord) => void> = [];
+
+  constructor(private filePath: string = process.env.MCP_VOICE_HOOKS_USAGE_FILE || DEFAULT_USAGE_FILE) {}
+
+  onRecord(cb: (r: UsageRecord) => void) { this.listeners.push(cb); }
+
+  private load() {
+    if (this.loaded) return;
+    this.loaded = true;
+    try {
+      const text = fs.readFileSync(this.filePath, 'utf8');
+      this.records = parseTranscriptLines(text) as unknown as UsageRecord[];
+    } catch { /* sem histórico ainda */ }
+  }
+
+  getRecords(opts: { session?: string; since?: string; limit?: number } = {}): UsageRecord[] {
+    this.load();
+    let r = this.records;
+    if (opts.session) {
+      const sid = sessionIdFromParam(opts.session);
+      r = r.filter(x => x.sessionId === sid);
+    }
+    if (opts.since) {
+      const t = Date.parse(opts.since);
+      if (!isNaN(t)) r = r.filter(x => Date.parse(x.timestamp) >= t);
+    }
+    if (opts.limit && opts.limit > 0) r = r.slice(-opts.limit);
+    return r;
+  }
+
+  query(opts: { session?: string; since?: string; limit?: number } = {}) {
+    const records = this.getRecords(opts);
+    return { records, aggregates: aggregate(records) };
+  }
+
+  /** Processa o Stop: serializado por transcript; nunca lança. */
+  handleStop(input: StopInput): Promise<StopResult | null> {
+    const key = input.transcriptPath || `session:${input.sessionId}`;
+    const prev = this.chains.get(key) || Promise.resolve();
+    const next = prev.then(() => this.doStop(input)).catch(() => null);
+    this.chains.set(key, next);
+    return next as Promise<StopResult | null>;
+  }
+
+  private async doStop(input: StopInput): Promise<StopResult | null> {
+    const now = Date.now();
+    const windowStart = this.lastStopAt.get(input.sessionId) ?? 0;
+    this.lastStopAt.set(input.sessionId, now);
+    const tp = input.transcriptPath;
+    if (!tp) return null;
+
+    let offset = this.offsets.get(tp);
+    if (offset === undefined) offset = await initialOffset(tp);
+    const { text, newOffset } = await readNewLines(tp, offset);
+    this.offsets.set(tp, newOffset);
+    const entries = parseTranscriptLines(text);
+    if (entries.length === 0) return null;
+
+    const summary = summarizeTurn(entries);
+    const terminalText = extractTerminalText(entries);
+
+    const inWindow = input.messages.filter(m => m.timestamp.getTime() > windowStart);
+    const users = inWindow.filter(m => m.role === 'user').map(m => m.text);
+    const spoken = inWindow.filter(m => m.role === 'assistant');
+    const lastAssistant = spoken[spoken.length - 1]; // só mensagens faladas neste turno
+
+    const result: StopResult = { terminalText, assistantMessageId: lastAssistant?.id };
+    if (summary.calls + summary.sidechain_calls > 0) {
+      const record: UsageRecord = {
+        id: randomUUID(),
+        timestamp: new Date(now).toISOString(),
+        sessionId: input.sessionId,
+        ...(input.cwd ? { cwd: input.cwd } : {}),
+        ...summary,
+        ...(users.length ? { userText: clip(users.join(' | ')) } : {}),
+        ...(spoken.length ? { spokenText: clip(spoken.map(m => m.text).join(' | ')) } : {}),
+        ...(lastAssistant ? { assistantMessageId: lastAssistant.id } : {}),
+      };
+      this.load(); // antes de gravar, para não duplicar o registro novo
+      try {
+        fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
+        fs.appendFileSync(this.filePath, JSON.stringify(record) + '\n');
+      } catch { /* falha de disco não pode afetar o hook */ }
+      this.records.push(record);
+      result.record = record;
+      for (const l of this.listeners) { try { l(record); } catch { /* ignore */ } }
+    }
+    return result;
+  }
+}
+
+export interface MessageUsage {
+  calls: number;
+  input_tokens: number;
+  cache_read_input_tokens: number;
+  cache_creation_input_tokens: number;
+  output_tokens: number;
+}
+
+/** Anexa texto do terminal e consumo do turno à última mensagem do assistente. */
+export function applyStopResult(
+  msg: { terminalText?: string; usage?: MessageUsage },
+  result: StopResult,
+): void {
+  if (result.terminalText) msg.terminalText = result.terminalText;
+  const r = result.record;
+  if (r) {
+    const u = msg.usage || { calls: 0, input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0 };
+    u.calls += r.calls;
+    u.input_tokens += r.input_tokens;
+    u.cache_read_input_tokens += r.cache_read_input_tokens;
+    u.cache_creation_input_tokens += r.cache_creation_input_tokens;
+    u.output_tokens += r.output_tokens;
+    msg.usage = u;
+  }
+}

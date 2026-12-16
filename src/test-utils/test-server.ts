@@ -5,6 +5,7 @@ import { AddressInfo } from 'net';
 import cors from 'cors';
 import { randomUUID} from 'crypto';
 import path from 'path';
+import { UsageTracker, applyStopResult, type MessageUsage } from '../usage.js';
 
 // Mock execAsync for testing - we don't want to actually run TTS
 const execAsync = async (_command: string): Promise<{ stdout: string; stderr: string }> => {
@@ -27,6 +28,8 @@ interface ConversationMessage {
   text: string;
   timestamp: Date;
   status?: 'pending' | 'delivered' | 'responded'; // Only for user messages
+  terminalText?: string;
+  usage?: MessageUsage;
 }
 
 // UtteranceQueue class for managing utterances in tests
@@ -201,6 +204,8 @@ export class TestServer {
   public speakWhitelist = new Map<string, { count: number; expiry: number; sessionKey: string }>();
   private whitelistTTL = 5000;
   public backgroundVoiceEnforcement = false;
+  public usageTracker = new UsageTracker(process.env.MCP_VOICE_HOOKS_USAGE_FILE);
+  public lastStopTracking: Promise<unknown> = Promise.resolve();
 
   constructor() {
     this.app = express();
@@ -408,9 +413,20 @@ export class TestServer {
           role: m.role,
           text: m.text,
           timestamp: m.timestamp,
-          status: m.status // Only present for user messages
+          status: m.status, // Only present for user messages
+          terminalText: m.terminalText,
+          usage: m.usage
         }))
       });
+    });
+
+    // GET /api/usage
+    this.app.get('/api/usage', (req, res) => {
+      res.json(this.usageTracker.query({
+        session: typeof req.query.session === 'string' ? req.query.session : undefined,
+        since: typeof req.query.since === 'string' ? req.query.since : undefined,
+        limit: parseInt(req.query.limit as string) || undefined,
+      }));
     });
 
     // GET /api/utterances/status
@@ -763,6 +779,18 @@ export class TestServer {
       const { key, sessionId, agentId, agentType } = this.parseCompositeKey(req.body);
       this.autoSelectIfNone(key);
       const session = this.getOrCreateSession(key, sessionId, agentId, agentType);
+
+      if (typeof req.body?.transcript_path === 'string') {
+        this.lastStopTracking = this.usageTracker.handleStop({
+          transcriptPath: req.body.transcript_path,
+          sessionId: session.sessionId,
+          cwd: req.body.cwd,
+          messages: session.queue.messages.map(m => ({ id: m.id, role: m.role, text: m.text, timestamp: m.timestamp })),
+        }).then(result => {
+          const last = result && session.queue.messages.find(m => m.id === result.assistantMessageId);
+          if (result && last) applyStopResult(last, result);
+        });
+      }
 
       // Inactive session: enforce "must speak after tool use" when enforcement is on OR voice responses enabled
       if (!this.isSelectedKey(key)) {

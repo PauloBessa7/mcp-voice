@@ -154,6 +154,11 @@ class MessengerClient {
         this.selectedSessionKey = null;     // User's UI selection — authoritative for all routing
         this.unreadCounts = {}; // key → count of messages since last viewed
 
+        // Painel de consumo
+        this.usagePanel = window.UsagePanel
+            ? new window.UsagePanel(this.baseUrl, () => this.selectedSessionKey || this.activeSessionKey)
+            : null;
+
         // Initialize
         this.initializeSpeechRecognition();
         this.initializeTTSEvents();
@@ -197,6 +202,10 @@ class MessengerClient {
                     this.audioPlayer.clear();
                 } else if (data.type === 'waitStatus') {
                     this.handleWaitStatus(data.isWaiting);
+                } else if (data.type === 'usage-update') {
+                    if (this.usagePanel) this.usagePanel.refresh();
+                } else if (data.type === 'terminal-text') {
+                    this.loadData(); // traz terminalText/uso da mensagem sem esperar o polling
                 } else if (data.type === 'session-reset') {
                     // New Claude session started — re-sync our voice state with the server
                     console.log('[SSE] New Claude session detected, re-syncing voice state');
@@ -622,6 +631,10 @@ class MessengerClient {
                     container.appendChild(bubble);
                 }
             } else {
+                if (message.role === 'assistant') {
+                    const bubble = container.querySelector(`[data-message-id="${message.id}"]`);
+                    if (bubble) this.decorateAssistantBubble(bubble, message);
+                }
                 // Existing message - update status if it's a user message
                 if (message.role === 'user' && message.status) {
                     const bubble = container.querySelector(`[data-message-id="${message.id}"]`);
@@ -706,7 +719,28 @@ class MessengerClient {
         bubble.appendChild(messageText);
         bubble.appendChild(messageMeta);
 
+        if (message.role === 'assistant') this.decorateAssistantBubble(bubble, message);
+
         return bubble;
+    }
+
+    // Acrescenta/atualiza o contador de tokens do turno no balão do assistente
+    decorateAssistantBubble(bubble, message) {
+        const meta = bubble.querySelector('.message-meta');
+        if (!meta) return;
+        if (message.usage && window.UsagePanel) {
+            const u = message.usage;
+            const up = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
+            let el = meta.querySelector('.message-usage');
+            if (!el) {
+                el = document.createElement('span');
+                el.className = 'message-usage';
+                meta.appendChild(el);
+            }
+            const fmt = window.UsagePanel.fmt;
+            el.textContent = `↑ ${fmt(up)} · ↓ ${fmt(u.output_tokens)}`;
+            el.title = `Entrada ${fmt(u.input_tokens)} · cache lido ${fmt(u.cache_read_input_tokens)} · cache gravado ${fmt(u.cache_creation_input_tokens)} · ${u.calls} chamada(s). A voz em si não gasta tokens: o custo é o modelo lendo o contexto.`;
+        }
     }
 
     isUserNearBottom() {

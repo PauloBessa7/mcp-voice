@@ -17,6 +17,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { debugLog } from './debug.js';
 import { buildAllowedOrigins, originGuard, corsOriginCheck, isWebSocketOriginAllowed } from './origin-guard.js';
 import { SpeechRecognizer } from './speech-recognition.js';
+import { UsageTracker, applyStopResult, type MessageUsage } from './usage.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
   CallToolRequestSchema,
@@ -147,6 +148,8 @@ interface ConversationMessage {
   text: string;
   timestamp: Date;
   status?: 'pending' | 'delivered' | 'responded'; // Only for user messages
+  terminalText?: string; // Texto final que o Claude escreveu no terminal (só assistente)
+  usage?: MessageUsage;  // Consumo de tokens do turno (só assistente)
 }
 
 class UtteranceQueue {
@@ -724,9 +727,21 @@ app.get('/api/conversation', (req: Request, res: Response) => {
       role: m.role,
       text: m.text,
       timestamp: m.timestamp,
-      status: m.status // Only present for user messages
+      status: m.status, // Only present for user messages
+      terminalText: m.terminalText,
+      usage: m.usage
     }))
   });
+});
+
+// GET /api/usage?session=...&since=...&limit=... - histórico de consumo + agregados
+app.get('/api/usage', (req: Request, res: Response) => {
+  const limit = parseInt(req.query.limit as string) || undefined;
+  res.json(usageTracker.query({
+    session: typeof req.query.session === 'string' ? req.query.session : undefined,
+    since: typeof req.query.since === 'string' ? req.query.since : undefined,
+    limit,
+  }));
 });
 
 app.get('/api/utterances/status', (_req: Request, res: Response) => {
@@ -1122,11 +1137,47 @@ function logHookRequest(req: Request, endpoint: string): void {
   debugLog(`[Hook] ${endpoint}: key=${key} selected=${selected === 'selected'} tool=${toolName || 'n/a'}`);
 }
 
+// Histórico de consumo + texto do terminal (lidos do transcript a cada Stop)
+const usageTracker = new UsageTracker();
+usageTracker.onRecord((record) => {
+  broadcastSseEvent({ type: 'usage-update', record });
+});
+
+function broadcastSseEvent(payload: Record<string, unknown>): void {
+  const message = JSON.stringify(payload);
+  ttsClients.forEach((_viewingKey, client) => {
+    client.write(`data: ${message}\n\n`);
+  });
+}
+
+function trackStopUsage(req: Request, session: SessionState): void {
+  try {
+    const body = req.body || {};
+    if (typeof body.transcript_path !== 'string') return;
+    usageTracker.handleStop({
+      transcriptPath: body.transcript_path,
+      sessionId: session.sessionId,
+      cwd: typeof body.cwd === 'string' ? body.cwd : undefined,
+      messages: session.queue.messages.map(m => ({ id: m.id, role: m.role, text: m.text, timestamp: m.timestamp })),
+    }).then((result) => {
+      if (!result) return;
+      const last = session.queue.messages.find(m => m.id === result.assistantMessageId);
+      if (last && (result.terminalText || result.record)) {
+        applyStopResult(last, result);
+        broadcastSseEvent({ type: 'terminal-text', sessionKey: session.key, messageId: last.id });
+      }
+    }).catch((err) => debugLog(`[Usage] falha ao processar Stop: ${err}`));
+  } catch (err) {
+    debugLog(`[Usage] erro: ${err}`);
+  }
+}
+
 // Dedicated hook endpoints that return in Claude's expected format
 app.post('/api/hooks/stop', async (req: Request, res: Response) => {
   logHookRequest(req, 'stop');
   const { key, session } = parseHookRequest(req);
   autoSelectIfNone(key);
+  trackStopUsage(req, session); // em segundo plano: não atrasa a decisão do hook
 
   // Background session (not browser-selected): enforce "must speak after tool use" only when background enforcement is enabled
   if (!isSelectedKey(key)) {

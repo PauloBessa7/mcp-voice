@@ -836,6 +836,39 @@
                 font-size: 13px;
             }
         }
+
+        /* Painel de consumo (tokens) */
+        .usage-btn { background: white; border: 1px solid #999; border-radius: 4px; cursor: pointer; padding: 6px 10px; font-size: 12px; margin-right: 8px; }
+        .usage-btn:hover { background: #F0F0F0; }
+        .header-right { display: flex; align-items: center; }
+        .usage-panel { display: none; position: fixed; top: 0; right: 0; bottom: 0; width: 380px; max-width: 100%; background: #fff; border-left: 1px solid #DDD; box-shadow: -4px 0 16px rgba(0,0,0,0.12); z-index: 150; flex-direction: column; }
+        .usage-panel.open { display: flex; }
+        .usage-panel-header { display: flex; justify-content: space-between; align-items: center; padding: 14px 16px; border-bottom: 1px solid #E0E0E0; }
+        .usage-panel-header h3 { margin: 0; font-size: 16px; }
+        .usage-close { background: none; border: none; cursor: pointer; font-size: 16px; }
+        .usage-body { flex: 1; overflow-y: auto; padding: 16px; font-size: 13px; }
+        .usage-cards { display: grid; gap: 10px; }
+        .usage-card { border: 1px solid #E0E0E0; border-radius: 8px; padding: 10px 12px; }
+        .usage-card h4, .usage-section { margin: 0 0 8px; font-size: 13px; }
+        .usage-section { margin-top: 16px; }
+        .usage-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 0; }
+        .usage-grid dt { font-size: 11px; color: #666; }
+        .usage-grid dd { margin: 2px 0 0; font-size: 17px; font-weight: 600; }
+        .usage-sub, .usage-empty { margin: 8px 0 0; color: #666; font-size: 12px; }
+        .usage-chart { width: 100%; height: 90px; background: #FAFAFA; border-radius: 6px; }
+        .usage-chart .seg-read { fill: #90CAF9; }
+        .usage-chart .seg-write { fill: #FFB74D; }
+        .usage-chart .seg-in { fill: #007AFF; }
+        .usage-legend { display: flex; gap: 12px; margin-top: 6px; font-size: 11px; color: #666; }
+        .usage-legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 4px; }
+        .usage-legend .seg-read { background: #90CAF9; } .usage-legend .seg-write { background: #FFB74D; } .usage-legend .seg-in { background: #007AFF; }
+        .usage-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+        .usage-table th { text-align: left; color: #666; font-weight: 500; padding: 4px; }
+        .usage-table td { padding: 4px; border-top: 1px solid #EEE; }
+        .usage-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+        .usage-what { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .usage-help { margin-top: 16px; padding: 8px 10px; background: #F5F5F5; border-radius: 6px; color: #555; font-size: 12px; line-height: 1.4; }
+        .message-usage { font-variant-numeric: tabular-nums; cursor: help; }
     </style>
 </head>
 <body>
@@ -846,6 +879,8 @@
                 <button id="sidebarOpenBtn" class="sidebar-open-btn" type="button" title="Show sessions">Sessions</button>
                 <h1>Voice Mode for Claude Code</h1>
             </div>
+            <div class="header-right">
+            <button id="usageBtn" class="usage-btn" type="button" aria-expanded="false" aria-controls="usagePanel" title="Consumo de tokens">Consumo</button>
             <div class="header-settings">
                 <div class="toggle-header" id="settingsToggleHeader">
                     <span class="toggle-arrow">&#9881;</span>
@@ -876,7 +911,17 @@
                     </div>
                 </div>
             </div>
+            </div>
         </div>
+
+        <!-- Painel de consumo -->
+        <aside id="usagePanel" class="usage-panel" aria-label="Consumo de tokens">
+            <div class="usage-panel-header">
+                <h3>Consumo</h3>
+                <button id="usageCloseBtn" class="usage-close" type="button" aria-label="Fechar painel de consumo">&#x2715;</button>
+            </div>
+            <div id="usageBody" class="usage-body"></div>
+        </aside>
 
         <!-- Body with sidebar and main content -->
         <div class="app-body">
@@ -943,6 +988,7 @@
         </div> <!-- end app-body -->
     </div>
 
+    <script src="usage-panel.js"></script>
     <script src="app.js"></script>
 </body>
 </html>
