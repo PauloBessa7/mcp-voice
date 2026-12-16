@@ -14,7 +14,7 @@
     }
 
     /**
-     * Descreve o que mostrar. s = {micOpen, captureMuted, inCall, callSecs, claudeState}
+     * Descreve o que mostrar. s = {micOpen, captureMuted, inCall, callSecs, claudeState, turnSecs?}
      * claudeState: estado do servidor (listening|processing|speaking|stopped|inactive).
      * key (para cor/ícone): speaking | processing | call | listening | muted | stopped | idle.
      */
@@ -29,7 +29,8 @@
         else if (s.inCall) { key = 'muted'; label = 'Mutado'; }
         else if (s.claudeState === 'stopped') { key = 'stopped'; label = 'Turno encerrado'; }
         else { key = 'idle'; label = ''; }
-        if ((key === 'speaking' || key === 'processing') && s.inCall) label += ' · ' + t;
+        // tempo decorrido do turno (desde o início do Pensando), só na pílula
+        if ((key === 'speaking' || key === 'processing') && s.turnSecs != null) label += ' ' + formatCallTime(s.turnSecs);
         return {
             mode: mode,
             key: key,

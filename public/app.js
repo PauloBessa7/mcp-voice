@@ -119,6 +119,7 @@ class MessengerClient {
         this.statusPill = document.getElementById('statusPill');
         this.statusPillText = document.getElementById('statusPillText');
         this.stopSpeechBtn = document.getElementById('stopSpeechBtn');
+        this.turnStartedAt = 0;
         this.headerWaiterDot = document.getElementById('headerWaiterDot');
         this.currentSessionLabel = document.getElementById('currentSessionLabel');
         this.themeBtn = document.getElementById('themeBtn');
@@ -211,6 +212,7 @@ class MessengerClient {
         // Initialize
         this.hydrateIcons();
         this.renderVoiceControls();
+        setInterval(() => { if (this.turnStartedAt) this.renderVoiceControls(); }, 1000); // cronômetro do turno
         setInterval(() => this.updateLevelBars(), 300); // achata as barras quando o som cessa
         this.initializeTheme();
         this.initializeShortcuts();
@@ -306,15 +308,23 @@ class MessengerClient {
     }
 
     // Pílula flutuante + botões de voz: nunca ocupam espaço no fluxo; só cor/opacidade mudam.
+    // Segundos desde o início do turno do Claude (Pensando → Falando); null fora do turno.
+    turnSeconds() {
+        return this.turnStartedAt ? Math.max(0, Math.floor((Date.now() - this.turnStartedAt) / 1000)) : null;
+    }
+
     renderPill(state) {
         if (state) this.currentVoiceState = state;
+        const busy = this.currentVoiceState === 'processing' || this.currentVoiceState === 'speaking';
+        if (busy && !this.turnStartedAt) this.turnStartedAt = Date.now();
+        else if (!busy) this.turnStartedAt = 0;
         this.renderVoiceControls();
     }
 
     voiceModel() {
         return window.VoiceState.describeState({
             micOpen: this.isListening, captureMuted: this.captureMuted, inCall: this.inCall,
-            callSecs: this.callSecs, claudeState: this.currentVoiceState,
+            callSecs: this.callSecs, claudeState: this.currentVoiceState, turnSecs: this.turnSeconds(),
         });
     }
 
@@ -540,7 +550,7 @@ class MessengerClient {
         const Icons = window.Icons;
         const defaults = {
             sidebarOpenBtn: 'Abrir sessões', sidebarToggleBtn: 'Recolher sessões (⌘B)', settingsToggleHeader: 'Configurações', themeBtn: 'Alternar tema claro/escuro',
-testTTSBtn: 'Testar voz', stopSpeechBtn: 'Parar a fala (Esc)', usageBtn: 'Consumo (⌘.)',
+testTTSBtn: 'Testar voz', stopSpeechBtn: 'Interromper a fala (Esc)', usageBtn: 'Consumo (⌘.)',
             attachBtn: 'Anexar arquivo (ou cole / arraste)',
         };
         document.querySelectorAll('[data-icon]').forEach((el) => {

@@ -257,6 +257,8 @@
             transition: opacity 0.2s;
         }
         .status-pill.visible { opacity: 1; }
+        /* largura reservada: o cronômetro avança sem mexer na pílula */
+        .status-pill #statusPillText { display: inline-block; min-width: 108px; font-variant-numeric: tabular-nums; white-space: nowrap; }
         .status-pill .pill-dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
         .status-pill .lvl-bars { display: none; }
         /* cada estado tem cor, ícone e rótulo próprios (distinguíveis também em escala de cinza) */
@@ -763,7 +765,7 @@
     <div id="statusPill" class="status-pill" data-state="inactive" role="status" aria-live="polite">
         <span class="pill-dot"></span>
         <span id="statusPillText">Falando</span>
-        <button id="stopSpeechBtn" class="pill-stop" type="button" data-icon="stop" data-size="12" data-tip-text="Parar a fala (Esc)"></button>
+        <button id="stopSpeechBtn" class="pill-stop" type="button" data-icon="stop" data-size="12" data-tip-text="Interromper a fala (Esc)"></button>
     </div>
 
     <div id="toasts" class="toasts" aria-live="polite"></div>

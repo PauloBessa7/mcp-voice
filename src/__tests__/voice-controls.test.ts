@@ -30,7 +30,8 @@ describe('estados do microfone', () => {
     expect(d({ micOpen: true, inCall: true, captureMuted: true }).label).toBe('Mutado');
     expect(d({ micOpen: true, claudeState: 'speaking' }).label).toBe('Falando');
     expect(d({ micOpen: true, claudeState: 'processing' }).label).toBe('Pensando');
-    expect(d({ micOpen: true, inCall: true, callSecs: 5, claudeState: 'speaking' }).label).toBe('Falando · 00:05');
+    expect(d({ micOpen: true, inCall: true, callSecs: 5, claudeState: 'speaking', turnSecs: 12 }).label).toBe('Falando 00:12');
+    expect(d({ micOpen: true, claudeState: 'processing', turnSecs: 75 }).label).toBe('Pensando 01:15');
     const labels = new Set(['', 'Ouvindo', 'Chamada 00:00', 'Mutado', 'Falando', 'Pensando'].map(x => x));
     expect(labels.size).toBe(6);
   });
@@ -384,5 +385,73 @@ describe('aviso "Claude não está ouvindo" em chamada (R2-A4)', () => {
     client.handleWaiterStatus({ sessionKey: 's1', alive: true });
     expect(client.callWakeBtn.disabled).toBe(false);
     expect(client.wakeSent).toBe(false);
+  });
+});
+
+describe('pílula com tempo decorrido e interromper (R3-A2)', () => {
+  function pillSetup() {
+    const { client, proto, fetchCalls, win } = clientSetup();
+    const classes = new Set<string>();
+    const pill: any = { dataset: {} as any, classList: { toggle: (c: string, on: boolean) => { on ? classes.add(c) : classes.delete(c); }, contains: (c: string) => classes.has(c) } };
+    const text: any = { textContent: '' };
+    const stop: any = { disabled: true };
+    const part = () => ({ dataset: {} as any, innerHTML: '', textContent: '' });
+    const btn = () => ({ dataset: {} as any, attrs: {} as any, title: '', setAttribute(k: string, v: string) { this.attrs[k] = v; }, querySelector: () => part() });
+    Object.assign(client, { statusPill: pill, statusPillText: text, stopSpeechBtn: stop, muteBtn: btn(), callBtn: btn(), voiceControls: { dataset: {} as any },
+      baseTitle: 'x', unseenCount: 0, currentVoiceState: 'inactive', turnStartedAt: 0 });
+    for (const m of ['renderVoiceControls', 'voiceModel', 'tip', 'updateTitle', 'updateFavicon', 'updateLevelBars', 'renderPill', 'turnSeconds', 'stopSpeech', 'clearServerTtsQueue', 'renderCallWarning', 'isSpeaking', 'stopReplyPlayback']) client[m] = proto[m];
+    client.callWarning = null; client.setPlaybackStatus = jest.fn(); client._muteAudioCapture = jest.fn(); client.ackPlayback = jest.fn();
+    return { client, pill, text, stop, classes, fetchCalls };
+  }
+  afterEach(() => jest.useRealTimers());
+
+  it('Pensando mostra o cronômetro, que avança 1 s sem mudar o texto-base nem mostrar ■', () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(1_000_000);
+    const { client, text, stop, classes } = pillSetup();
+    client.renderPill('processing');
+    expect(text.textContent).toBe('Pensando 00:00');
+    jest.setSystemTime(1_012_000);
+    client.renderVoiceControls();
+    expect(text.textContent).toBe('Pensando 00:12');
+    expect(classes.has('visible')).toBe(true);
+    expect(classes.has('can-stop')).toBe(false); // sem ■ em Pensando
+    expect(stop.disabled).toBe(true);
+  });
+
+  it('o cronômetro continua de Pensando para Falando e o ■ aparece só em Falando', () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(2_000_000);
+    const { client, text, stop, classes } = pillSetup();
+    client.renderPill('processing');
+    jest.setSystemTime(2_020_000);
+    client.renderPill('speaking');
+    expect(text.textContent).toBe('Falando 00:20');
+    expect(classes.has('can-stop')).toBe(true);
+    expect(stop.disabled).toBe(false);
+  });
+
+  it('fora do turno o cronômetro zera', () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(3_000_000);
+    const { client, classes } = pillSetup();
+    client.renderPill('processing');
+    client.renderPill('listening');
+    expect(client.turnStartedAt).toBe(0);
+    expect(classes.has('visible')).toBe(false);
+    client.renderPill('processing');
+    expect(client.turnSeconds()).toBe(0);
+  });
+
+  it('■ em Falando interrompe o áudio em <300 ms e limpa a fila do servidor', () => {
+    const { client, fetchCalls } = pillSetup();
+    client.currentPlayback = { messageId: 'm', audioId: 'a' };
+    client.renderPill('speaking');
+    const t0 = Date.now();
+    client.stopSpeech();
+    expect(Date.now() - t0).toBeLessThan(300);
+    expect(client.audioPlayer.clear).toHaveBeenCalled();
+    expect(fetchCalls.some((c: any) => c.url === 'http://h/api/tts-queue' && c.init.method === 'DELETE')).toBe(true);
+    expect(client.currentPlayback).toBeNull();
   });
 });
