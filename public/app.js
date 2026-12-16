@@ -323,7 +323,7 @@ class MessengerClient {
             const ic = btn.querySelector('.vb-ic');
             const key = icon;
             if (ic.dataset.icon !== key) {
-                ic.innerHTML = icon === 'bars' ? '<span class="lvl-bars" aria-hidden="true"><i data-l="0"></i><i data-l="0"></i><i data-l="0"></i><i data-l="0"></i><i data-l="0"></i></span>'
+                ic.innerHTML = icon === 'bars' ? '<span class="lvl-bars" aria-hidden="true">' + '<i data-l="0"></i>'.repeat(9) + '</span>'
                     : (Icons ? Icons.icon(icon, 18) : '');
                 ic.dataset.icon = key;
             }
@@ -350,7 +350,7 @@ class MessengerClient {
             pill.classList.toggle('can-stop', canStop);
             if (this.stopSpeechBtn) this.stopSpeechBtn.disabled = !canStop;
         }
-        if (this.headerState) this.headerState.textContent = m.label ? '· ' + m.label : '';
+        if (this.headerState) this.headerState.textContent = ''; // o botão já mostra o estado
         this.voiceKey = m.key;
         this.updateTitle(m);
         this.updateFavicon();
@@ -362,8 +362,8 @@ class MessengerClient {
         if (!window.VoiceState || !this.muteBtn) return;
         const active = this.voiceKey === 'listening' || this.voiceKey === 'call' || this.voiceKey === 'speaking' || this.voiceKey === 'processing';
         const levels = (!active || this.captureMuted || !this.isListening)
-            ? [0, 0, 0, 0, 0]
-            : window.VoiceState.levelBars(this.micRms || 0, Date.now(), this.lastSoundAt, 5);
+            ? new Array(9).fill(0)
+            : window.VoiceState.levelBars(this.micRms || 0, Date.now(), this.lastSoundAt, 9);
         const sig = levels.join('');
         if (sig === this._barsSig) return;
         this._barsSig = sig;

@@ -241,3 +241,44 @@ describe('indicador de áudio e título (R1-A3)', () => {
     expect(doc.title).toBe('Voice Mode');
   });
 });
+
+describe('onda de áudio legível e estado sem triplicar (R2-A2)', () => {
+  it('9 barras; níveis 0, 0,3 e 1 dão alturas bem diferentes (≥3 degraus distintos)', () => {
+    const now = 5;
+    const h = [0, 0.3, 1].map(r => V.levelBars(r, now, now).reduce((a: number, b: number) => Math.max(a, b), 0));
+    expect(V.levelBars(0.3, now, now).length).toBe(9);
+    expect(new Set(h).size).toBe(3);
+    expect(h[1] - h[0]).toBeGreaterThanOrEqual(3);
+    // altura útil: degrau máximo vira ≥ 22 px (3 px + 3 px por degrau)
+    expect(3 + 3 * h[2]).toBeGreaterThanOrEqual(22);
+  });
+
+  it('perfil mais alto no centro e suavizado entre vizinhas', () => {
+    const b = V.levelBars(0.2, 1, 1);
+    expect(b[4]).toBeGreaterThanOrEqual(b[0]);
+    expect(b[4]).toBeGreaterThanOrEqual(b[8]);
+  });
+
+  it('o texto "Ouvindo" e "Chamada" aparece uma única vez na tela', () => {
+    const visibleTexts = (st: any) => {
+      const m = V.describeState({ ...base, ...st });
+      return [m.muteLabel, m.callLabel, m.pillVisible ? m.label : ''];
+    };
+    const count = (arr: string[], word: string) => arr.filter(t => t.includes(word)).length;
+    const listening = visibleTexts({ micOpen: true });
+    expect(count(listening, 'Ouvindo')).toBe(1);
+    expect(count(listening, 'Chamada')).toBe(1); // só o rótulo de ação do botão
+    const call = visibleTexts({ micOpen: true, inCall: true, callSecs: 10 });
+    expect(count(call, 'Ouvindo')).toBe(1);
+    expect(count(call, 'Chamada')).toBe(0);
+  });
+
+  it('a pílula só aparece para Pensando e Falando', () => {
+    const vis = (st: any) => V.describeState({ ...base, ...st }).pillVisible;
+    expect(vis({ micOpen: true })).toBe(false);
+    expect(vis({ micOpen: true, inCall: true })).toBe(false);
+    expect(vis({ inCall: true })).toBe(false);
+    expect(vis({ micOpen: true, claudeState: 'processing' })).toBe(true);
+    expect(vis({ claudeState: 'speaking' })).toBe(true);
+  });
+});

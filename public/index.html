@@ -271,10 +271,16 @@
         .status-pill[data-state="muted"] .pill-dot { background: none; border: 2px solid currentColor; }
         :root[data-theme="dark"] .status-pill[data-state="listening"], :root[data-theme="dark"] .status-pill[data-state="call"], :root[data-theme="dark"] .status-pill[data-state="processing"] { color: #0f1115; }
         @keyframes pillRing { 0% { box-shadow: 0 0 0 0 rgba(22, 163, 74, 0.55); } 100% { box-shadow: 0 0 0 12px rgba(22, 163, 74, 0); } }
-        .lvl-bars { display: inline-flex; align-items: center; gap: 2px; height: 18px; }
-        .lvl-bars i { display: block; width: 3px; height: 3px; border-radius: 2px; background: currentColor; transition: height 0.08s linear; }
-        .lvl-bars i[data-l="1"] { height: 6px; } .lvl-bars i[data-l="2"] { height: 10px; }
-        .lvl-bars i[data-l="3"] { height: 14px; } .lvl-bars i[data-l="4"] { height: 18px; }
+        .lvl-bars { display: inline-flex; align-items: center; gap: 1px; height: 28px; }
+        .lvl-bars i { display: block; width: 3px; height: 3px; border-radius: 2px; background: currentColor; transition: height 0.07s linear; }
+        .lvl-bars i[data-l="1"] { height: 6px; }
+        .lvl-bars i[data-l="2"] { height: 9px; }
+        .lvl-bars i[data-l="3"] { height: 12px; }
+        .lvl-bars i[data-l="4"] { height: 15px; }
+        .lvl-bars i[data-l="5"] { height: 18px; }
+        .lvl-bars i[data-l="6"] { height: 21px; }
+        .lvl-bars i[data-l="7"] { height: 24px; }
+        .lvl-bars i[data-l="8"] { height: 27px; }
         .status-pill .pill-stop { margin-left: 2px; pointer-events: none; width: 24px; height: 24px; border-radius: 50%; opacity: 0; background: var(--danger); color: #fff; border: none; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; padding: 0; }
         .status-pill.can-stop .pill-stop { pointer-events: auto; opacity: 1; }
         @keyframes pillPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
@@ -391,9 +397,10 @@
         .voice-btn { height: 38px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0 10px; border-radius: 19px; border: 1px solid var(--border); background: var(--surface); color: var(--text-muted); font-size: 12.5px; font-weight: 600; cursor: pointer; white-space: nowrap; transition: background 0.15s, color 0.15s, border-color 0.15s; }
         .voice-btn:hover { border-color: var(--accent); color: var(--text); }
         .voice-btn:active { transform: scale(0.97); }
-        .voice-btn .vb-ic { display: inline-flex; width: 18px; height: 18px; align-items: center; justify-content: center; flex-shrink: 0; }
-        .voice-btn .vb-label { width: 62px; text-align: left; overflow: hidden; text-overflow: clip; font-variant-numeric: tabular-nums; }
-        .mute-btn { width: 112px; }
+        .voice-btn .vb-ic { display: inline-flex; min-width: 18px; height: 28px; align-items: center; justify-content: center; flex-shrink: 0; }
+        .voice-btn .vb-label { width: 56px; text-align: left; overflow: hidden; text-overflow: clip; font-variant-numeric: tabular-nums; }
+        .call-btn .vb-label { width: 62px; }
+        .mute-btn { width: 128px; }
         .call-btn { width: 108px; color: var(--ok); border-color: var(--ok); }
         .call-btn:hover { background: var(--surface-2); color: var(--ok); }
         .call-btn[data-active="true"] { background: var(--danger); border-color: var(--danger); color: #fff; }
@@ -688,7 +695,6 @@
                 <div class="header-session" id="headerSession">
                     <span id="headerWaiterDot" class="waiter-dot"></span>
                     <span id="currentSessionLabel" class="current-session">Sessões</span>
-                    <span id="headerState" class="header-state"></span>
                 </div>
             </div>
         </header>
@@ -740,8 +746,7 @@
     <!-- Estado da voz: pílula flutuante (fora do fluxo) -->
     <div id="statusPill" class="status-pill" data-state="inactive" role="status" aria-live="polite">
         <span class="pill-dot"></span>
-        <span class="lvl-bars" aria-hidden="true"><i data-l="0"></i><i data-l="0"></i><i data-l="0"></i><i data-l="0"></i><i data-l="0"></i></span>
-        <span id="statusPillText">Ouvindo</span>
+        <span id="statusPillText">Falando</span>
         <button id="stopSpeechBtn" class="pill-stop" type="button" data-icon="stop" data-size="12" data-tip-text="Parar a fala (Esc)"></button>
     </div>
 

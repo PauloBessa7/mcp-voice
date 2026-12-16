@@ -34,28 +34,33 @@
             mode: mode,
             key: key,
             label: label,
-            pillVisible: key !== 'idle',
+            // o botão já mostra ouvindo/chamada/mutado: a pílula é só para o que ele não mostra
+            pillVisible: key === 'speaking' || key === 'processing',
             muteLabel: mode === 'muted' ? 'Mutado' : 'Ouvindo',
             callLabel: s.inCall ? t : 'Chamada',
         };
     }
 
-    // Quantiza o RMS (0..1) em 0..4 por barra; cada barra tem um limiar crescente.
-    const BAR_THRESHOLDS = [0.004, 0.012, 0.03, 0.07];
+    // Escala logarítmica do RMS (0..1) em 0..8 degraus: ~0,003 = piso de ruído, 1 = fundo de escala.
+    const FLOOR = 0.003, STEPS = 8;
     function rmsLevel(rms) {
-        let l = 0;
-        for (let i = 0; i < BAR_THRESHOLDS.length; i++) if (rms >= BAR_THRESHOLDS[i]) l = i + 1;
-        return l;
+        if (!(rms >= FLOOR)) return 0;
+        const v = Math.min(1, Math.log(rms / FLOOR) / Math.log(1 / FLOOR));
+        return Math.max(1, Math.round(v * STEPS));
     }
 
-    // Níveis das n barras. Sem som há mais de 3 s, tudo plano (não finge atividade).
+    // Níveis das n barras (padrão 9), com perfil mais alto no centro.
+    // Sem som há mais de 3 s, tudo plano (não finge atividade).
     function levelBars(rms, now, lastSoundAt, n) {
-        n = n || 5;
+        n = n || 9;
         if (!(rms > 0) || (lastSoundAt != null && now - lastSoundAt > 3000)) return new Array(n).fill(0);
         const lvl = rmsLevel(rms);
-        const shape = [0.6, 0.85, 1, 0.85, 0.6]; // perfil: centro mais alto
+        const c = (n - 1) / 2 || 1;
         const bars = [];
-        for (let i = 0; i < n; i++) bars.push(Math.max(lvl > 0 ? 1 : 0, Math.round(lvl * shape[i % shape.length])));
+        for (let i = 0; i < n; i++) {
+            const shape = 1 - 0.55 * Math.abs(i - c) / c;
+            bars.push(lvl > 0 ? Math.max(1, Math.round(lvl * shape)) : 0);
+        }
         return bars;
     }
 
