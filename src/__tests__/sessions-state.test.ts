@@ -83,3 +83,50 @@ describe('/api/sessions e sessions-changed (servidor)', () => {
     expect(changed()).toBe(n0 + 2);
   });
 });
+
+import { lastMessagePreview } from '../session-view.js';
+
+describe('lastMessagePreview', () => {
+  const msg = (role: 'user' | 'assistant', text: string, extra: any = {}, t = 1) => ({ role, text, timestamp: new Date(t), ...extra });
+
+  it('texto plano ≤100: sem negrito, tabela nem código', () => {
+    const md = 'Veja **isto** agora.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```js\nx()\n```\n\n' + 'palavra '.repeat(30);
+    const p = lastMessagePreview([msg('assistant', md)])!;
+    expect(p.preview).not.toMatch(/\*|\||`/);
+    expect(p.preview.startsWith('Veja isto agora.')).toBe(true);
+    expect(p.preview.length).toBeLessThanOrEqual(100);
+    expect(p.preview.endsWith('…')).toBe(true);
+    expect(p.role).toBe('assistant');
+  });
+  it('usa spokenText quando existe; só anexo → [anexo]; só tabela → marcador', () => {
+    expect(lastMessagePreview([msg('assistant', '# Longo\n\ntexto', { spokenText: 'falado' })])!.preview).toBe('falado');
+    expect(lastMessagePreview([msg('user', '', { attachments: [{}] })])!.preview).toBe('[anexo]');
+    expect(lastMessagePreview([msg('assistant', '| a | b |\n|---|---|\n| 1 | 2 |', { spokenText: '' })])!.preview).toBe('[conteúdo formatado]');
+  });
+  it('pega a mais recente; sem mensagens → null', () => {
+    const p = lastMessagePreview([msg('user', 'nova', {}, 9), msg('assistant', 'velha', {}, 2)])!;
+    expect(p).toMatchObject({ preview: 'nova', role: 'user', at: new Date(9).toISOString() });
+    expect(lastMessagePreview([])).toBeNull();
+  });
+});
+
+describe('prévia em /api/sessions e sessions-changed (debounce)', () => {
+  let server: TestServer;
+  beforeEach(async () => { server = new TestServer(); await server.start(); });
+  afterEach(async () => { await server.stop(); });
+  const post = (p: string, body: any) => fetch(`${server.url}${p}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const changed = () => server.sseEvents.filter(e => e.type === 'sessions-changed').length;
+
+  it('sessão sem mensagens → campos null; mensagem nova aparece e a rajada gera 1 só evento', async () => {
+    await post('/api/hooks/post-tool', { session_id: 's1' });
+    let s = (await (await fetch(`${server.url}/api/sessions`)).json() as any).sessions[0];
+    expect(s).toMatchObject({ lastMessagePreview: null, lastMessageRole: null, lastMessageAt: null });
+    const n0 = changed();
+    for (const t of ['um', 'dois', 'três']) await post('/api/potential-utterances', { text: t });
+    await new Promise(r => setTimeout(r, 250));
+    expect(changed()).toBe(n0 + 1);
+    s = (await (await fetch(`${server.url}/api/sessions`)).json() as any).sessions[0];
+    expect(s).toMatchObject({ lastMessagePreview: expect.stringMatching(/um|dois|três/), lastMessageRole: 'user' });
+    expect(typeof s.lastMessageAt).toBe('string');
+  });
+});

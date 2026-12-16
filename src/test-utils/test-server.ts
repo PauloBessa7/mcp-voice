@@ -10,7 +10,7 @@ import os from 'os';
 import { toSpokenText } from '../speakable.js';
 import { HookWatchdog } from '../hook-activity.js';
 import { CallState, mountCall } from '../call-state.js';
-import { buildSessionList, SessionsNotifier, sessionsSignature } from '../session-view.js';
+import { buildSessionList, SessionsNotifier, sessionsSignature, previewSignature } from '../session-view.js';
 import { AttachmentStore, mountAttachments, formatUtteranceBody, type AttachmentInfo } from '../attachments.js';
 import { WaiterRegistry, mountWaitUtterance, isVoiceInfraToolCall, sessionLabel, type WakeMode } from '../waiters.js';
 import { StatuslineStore, mountStatusline } from '../statusline.js';
@@ -247,6 +247,8 @@ export class TestServer {
   public sessionsNotifier = new SessionsNotifier(
     () => sessionsSignature(this.sessionList()),
     () => this.sseEvents.push({ type: 'sessions-changed' }),
+    () => previewSignature(this.sessionList()),
+    50,
   );
   public sessionList() {
     return buildSessionList(
@@ -450,6 +452,7 @@ export class TestServer {
       const session = this.getActiveSessionOrFirst();
       const parsedTimestamp = timestamp ? new Date(timestamp) : undefined;
       const utterance = session.queue.add(text || '', parsedTimestamp, attachments);
+      this.sessionsNotifier.check();
       res.json({
         success: true,
         utterance: {
@@ -645,6 +648,7 @@ export class TestServer {
 
         const spokenText = toSpokenText(text);
         const message = session.queue.addAssistantMessage(text, { spokenText });
+        this.sessionsNotifier.check();
         if (isBrowserSelected) {
           this.sseEvents.push({ type: 'speak', text, spokenText, messageId: message.id, sessionKey: speakingSessionKey });
           // Use macOS say command for TTS (mocked in tests); nada a ler → sem áudio

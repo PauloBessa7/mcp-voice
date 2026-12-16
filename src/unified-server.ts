@@ -22,7 +22,7 @@ import { StatuslineStore, mountStatusline } from './statusline.js';
 import { UsageTracker, applyStopResult, type MessageUsage, type VoiceCost } from './usage.js';
 import { HookWatchdog } from './hook-activity.js';
 import { CallState, mountCall } from './call-state.js';
-import { buildSessionList, SessionsNotifier, sessionsSignature } from './session-view.js';
+import { buildSessionList, SessionsNotifier, sessionsSignature, previewSignature } from './session-view.js';
 import { toSpokenText } from './speakable.js';
 import { AttachmentStore, mountAttachments, formatUtteranceBody, type AttachmentInfo } from './attachments.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -728,6 +728,7 @@ app.post('/api/potential-utterances', (req: Request, res: Response) => {
   const session = getSessionFromRequest(req);
   const parsedTimestamp = timestamp ? new Date(timestamp) : undefined;
   const utterance = session.queue.add(text || '', parsedTimestamp, attachments);
+  sessionsNotifier.check();
   res.json({
     success: true,
     utterance: {
@@ -846,6 +847,7 @@ callState.start();
 const sessionsNotifier = new SessionsNotifier(
   () => sessionsSignature(currentSessionList()),
   () => broadcastSseEvent({ type: 'sessions-changed' }),
+  () => previewSignature(currentSessionList()),
 );
 sessionsNotifier.start();
 mountCall(app, callState, (k) => (sessions.has(k) ? k : (Array.from(sessions.values()).find(x => x.sessionId === k && !x.agentId)?.key ?? null)));
@@ -1271,6 +1273,7 @@ function trackStopUsage(req: Request, session: SessionState): void {
       if (!last && result.fallbackText) {
         // Turno sem speak: o texto final vira balão (não lido)
         last = session.queue.addAssistantMessage(result.fallbackText, { spokenText: '', fallback: true });
+        sessionsNotifier.check();
       }
       if (last && (result.terminalText || result.record)) {
         applyStopResult(last, result);
@@ -2006,6 +2009,7 @@ app.post('/api/speak', async (req: Request, res: Response) => {
     // Uma só mensagem rica por resposta: `text` = Markdown completo, a TTS lê só `spokenText`
     const spokenText = toSpokenText(text);
     const message = session.queue.addAssistantMessage(text, { spokenText });
+    sessionsNotifier.check();
 
     if (isBrowserSelected) {
       // Send text via SSE for conversation display + browser TTS
