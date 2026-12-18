@@ -147,6 +147,7 @@ class MessengerClient {
         this.sidebarOpenBtn = document.getElementById('sidebarOpenBtn');
         this.sidebarToggleBtn = document.getElementById('sidebarToggleBtn');
         this.headerState = document.getElementById('headerState');
+        this.showIdleSessions = localStorage.getItem('showIdleSessions') === 'true'; // seção "Inativas" aberta?
         this.expandedGroups = new Set(); // sessionIds com subagentes visíveis
         this.narrowMq = window.matchMedia ? window.matchMedia('(max-width: 899px)') : { matches: false, addEventListener() {} };
         this.backgroundEnforcementToggle = document.getElementById('backgroundEnforcementToggle');
@@ -781,6 +782,13 @@ testTTSBtn: 'Testar voz', stopSpeechBtn: 'Interromper a fala (Esc)', usageBtn: '
         });
         if (this.sessionList) {
             this.sessionList.addEventListener('click', (e) => {
+                const idleToggle = e.target.closest('.session-idle-toggle');
+                if (idleToggle) {
+                    this.showIdleSessions = !this.showIdleSessions;
+                    localStorage.setItem('showIdleSessions', String(this.showIdleSessions));
+                    this.renderSessionList();
+                    return;
+                }
                 const expand = e.target.closest('.session-expand');
                 if (expand) {
                     e.stopPropagation();
@@ -935,11 +943,21 @@ testTTSBtn: 'Testar voz', stopSpeechBtn: 'Interromper a fala (Esc)', usageBtn: '
             return html + '</div>';
         };
 
+        const renderGroup = (g, idle) => {
+            let h = `<div class="session-group${idle ? ' idle' : ''}">`;
+            if (g.main) h += row(g.main, g.subs.length);
+            if (!g.main || this.expandedGroups.has(g.main.sessionId)) g.subs.forEach(sub => { h += row(sub, 0); });
+            return h + '</div>';
+        };
+        const { live, idle } = U.partitionGroups(U.groupSessions(visible));
         let html = '';
-        U.groupSessions(visible).forEach((g) => {
-            html += '<div class="session-group">';
-            if (g.main) html += row(g.main, g.subs.length);
-            if (!g.main || this.expandedGroups.has(g.main.sessionId)) g.subs.forEach(sub => { html += row(sub, 0); });
+        live.forEach(g => { html += renderGroup(g, false); });
+        if (idle.length) {
+            // com filtro ativo a seção abre sozinha, para não esconder resultados
+            const open = this.showIdleSessions || !!this.sessionFilterText.trim();
+            const t = `${open ? 'Recolher' : 'Mostrar'} sessões inativas`;
+            html += '<div class="session-idle-head">';
+            html += `<button type="button" class="session-idle-toggle" aria-expanded="${open}" title="${t}"><span aria-hidden="true">${window.Icons ? window.Icons.icon('chevronRight', 14) : '▸'}</span>Inativas (${idle.length})</button>`;
             html += '</div>';
         });
 

@@ -26,6 +26,7 @@ export class WaiterRegistry {
   private wakeBlocks = new Map<string, { count: number; at: number }>();
   private emitted = new Map<string, boolean>();
   private callBlocks = new Set<string>();
+  private cancelGen = new Map<string, number>();
   private listener: ((key: string, alive: boolean) => void) | null = null;
 
   constructor(private graceMs: number = WAITER_GRACE_MS) {}
@@ -39,6 +40,18 @@ export class WaiterRegistry {
     if (this.emitted.get(key) === alive) return;
     this.emitted.set(key, alive);
     try { this.listener(key, alive); } catch { /* ignora erro do ouvinte */ }
+  }
+
+  /** Geração de cancelamento da sessão: muda quando `cancel` é chamado (polls em andamento detectam e encerram). */
+  generation(key: string): number { return this.cancelGen.get(key) ?? 0; }
+
+  /** Sessão excluída: encerra os polls em andamento (410) e esquece o waiter e as tentativas de instrução. */
+  cancel(key: string): void {
+    this.cancelGen.set(key, this.generation(key) + 1);
+    this.waiters.delete(key);
+    this.wakeBlocks.delete(key);
+    this.callBlocks.delete(key);
+    this.emit(key);
   }
 
   /** Um poll começou para a sessão. */

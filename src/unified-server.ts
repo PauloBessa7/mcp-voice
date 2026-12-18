@@ -634,18 +634,26 @@ function getActiveSessionOrFirst(): SessionState {
   return getOrCreateSession(defaultKey);
 }
 
+// Remove uma sessão do mapa e tudo que depende dela (watchdog, waiter, chamada, seleção).
+// `waiterRegistry`, `callState` e `sessionsNotifier` são criados mais abaixo; só são usados depois do startup.
+function removeSession(key: string, reason: string): boolean {
+  const session = sessions.get(key);
+  if (!session) return false;
+  sessions.delete(key);
+  hookWatchdog.forget(key);
+  waiterRegistry.cancel(key);
+  callState.set(key, false);
+  if (key === selectedSessionKey) selectedSessionKey = null;
+  setImmediate(() => sessionsNotifier.check());
+  debugLog(`[Session] Removed (${reason}): key=${key} lastActivity=${session.lastActivity.toISOString()}`);
+  return true;
+}
+
 // Session TTL cleanup
 function cleanupSessions(): void {
   const now = Date.now();
   for (const [key, session] of sessions) {
-    if (now - session.lastActivity.getTime() > SESSION_TTL_MS) {
-      sessions.delete(key);
-      hookWatchdog.forget(key);
-      setImmediate(() => sessionsNotifier.check());
-      const wasActive = key === selectedSessionKey;
-      if (wasActive) selectedSessionKey = null;
-      debugLog(`[Session] TTL cleanup: key=${key} lastActivity=${session.lastActivity.toISOString()}`);
-    }
+    if (now - session.lastActivity.getTime() > SESSION_TTL_MS) removeSession(key, 'TTL');
   }
 }
 
@@ -1315,6 +1323,20 @@ app.post('/api/hooks/session-start', (req: Request, res: Response) => {
   logHookRequest(req, 'session-start');
   const { key, agentId, session } = parseHookRequest(req);
   if (req.body?.source === 'clear' && !agentId) migrateAfterClear(key, session.cwd);
+  res.json({});
+});
+
+// SessionEnd: a sessão foi fechada, então sai da lista na hora (sem esperar o TTL).
+// Com reason "clear" o Claude Code dispara SessionEnd da sessão antiga antes do SessionStart da nova:
+// nesse caso a sessão fica, para o SessionStart migrar chamada e seleção.
+app.post('/api/hooks/session-end', (req: Request, res: Response) => {
+  logHookRequest(req, 'session-end');
+  const sessionId = req.body?.session_id;
+  if (typeof sessionId === 'string' && sessionId && req.body?.reason !== 'clear') {
+    for (const s of Array.from(sessions.values())) {
+      if (s.sessionId === sessionId) removeSession(s.key, 'SessionEnd');
+    }
+  }
   res.json({});
 });
 

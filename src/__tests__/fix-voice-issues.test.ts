@@ -1,5 +1,8 @@
 import { findClearPredecessor } from '../session-clear.js';
 import { parseSayVoices, resolveSayVoice } from '../system-voices.js';
+import fs from 'fs';
+import path from 'path';
+import vm from 'vm';
 
 const key = (sid: string, agent = 'main') => JSON.stringify([sid, agent]);
 const s = (sid: string, cwd: string | null, agentId: string | null = null) => ({ key: key(sid, agentId || 'main'), sessionId: sid, agentId, cwd });
@@ -45,3 +48,26 @@ describe('#3 vozes do sistema', () => {
   });
 });
 
+describe('#6 sessões inativas na barra lateral', () => {
+  const win: any = {};
+  vm.runInNewContext(fs.readFileSync(path.join(process.cwd(), 'public', 'session-select.js'), 'utf8'), { window: win, Date, Number, String, Object, Math });
+  const U = win.SessionUtils;
+  it('inativa = sem servidor, não selecionada, fora de chamada', () => {
+    expect(U.isInactive({ serverRunning: false })).toBe(true);
+    expect(U.isInactive({ serverRunning: true })).toBe(false);
+    expect(U.isInactive({ serverRunning: false, isActive: true })).toBe(false);
+    expect(U.isInactive({ serverRunning: false, inCall: true })).toBe(false);
+  });
+  it('partitionGroups: grupo só é inativo se principal e subagentes forem', () => {
+    const dead = { serverRunning: false }, live = { serverRunning: true };
+    const g = [{ main: dead, subs: [] }, { main: dead, subs: [live] }, { main: live, subs: [] }];
+    const p = U.partitionGroups(g);
+    expect(p.idle).toHaveLength(1);
+    expect(p.live).toHaveLength(2);
+  });
+  it('avatar com sufixo de session_id', () => {
+    expect(U.avatarText('akson · 950f')).toBe('A95');
+    expect(U.avatarText('akson · 457e')).not.toBe(U.avatarText('akson · 950f'));
+    expect(U.avatarText('cifra-finance · 2')).toBe('C2');
+  });
+});
