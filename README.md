@@ -258,6 +258,9 @@ Conferidos em `src/*.ts`. Os que o usuário final mais usa:
 | `GET /api/tts-events` | SSE com eventos para a página |
 | `GET /ws/audio` (WebSocket) | Áudio do microfone para o servidor e áudio TTS de volta |
 | `GET /api/sessions`, `POST /api/active-session` | Sessões e seleção |
+| `DELETE /api/sessions/:key` | Exclui a sessão (descarta falas pendentes e encerra o waiter com 410) |
+| `GET /api/system-voices` | Vozes do macOS (`say -v '?'`) para o seletor da página |
+| `POST /api/hooks/session-start`, `POST /api/hooks/session-end` | Hooks SessionStart (`clear`) e SessionEnd |
 | `POST /api/call`, `GET /api/call` | Chamada contínua (heartbeat) |
 | `POST /api/voice-active` | Liga/desliga a voz |
 | `POST /api/selected-voice` | Voz, velocidade e modo de som de feedback |
@@ -313,7 +316,10 @@ Estados mostrados na interface (`public/voice-state.js`):
 A pílula flutuante só aparece em Falando e Pensando, com o tempo do turno.
 O botão "Interromper" só aparece em Falando.
 
-Sidebar: lista as sessões do Claude Code, com nome do projeto (basename do `cwd`;
+Sidebar: sessões sem servidor/waiter vivo (e fora de chamada) vão para a seção recolhida
+"Inativas", com botão "limpar". Cada sessão tem um menu ⋮ com "Excluir sessão" (confirmação
+explica o efeito; o terminal do Claude não é fechado). Rótulos repetidos na mesma pasta ganham
+os 4 primeiros caracteres do id (`akson · 950f`). Lista as sessões do Claude Code, com nome do projeto (basename do `cwd`;
 sem `cwd`, os 8 primeiros caracteres do id), ponto de status, prévia da última
 mensagem e selo de chamada. Quando duas sessões têm o mesmo nome o rótulo é
 desambiguado (`uniqueLabels`). Trocar de sessão durante uma chamada pede confirmação.
@@ -328,6 +334,13 @@ Definidos em `plugin/hooks/hooks.json`. Todos fazem `curl` para o servidor, na p
 | `Stop` | (qualquer) | `/api/hooks/stop` |
 | `PreToolUse` | `_voice-hooks__speak$` | `/api/hooks/pre-speak` |
 | `PostToolUse` | `^(?!.*_voice-hooks__)` (tudo menos as ferramentas deste MCP) | `/api/hooks/post-tool` |
+| `SessionStart` | `clear` | `/api/hooks/session-start` |
+| `SessionEnd` | (qualquer) | `/api/hooks/session-end` |
+
+Depois de um `/clear` o Claude Code troca o `session_id`. O hook `SessionStart` (`clear`)
+move a seleção, a chamada e a fila da sessão antiga (mesma pasta, a que estava selecionada)
+para a nova e remove a antiga; sem isso o `speak` da sessão nova ficava sem áudio.
+O `SessionEnd` tira da lista a sessão fechada (exceto `reason: clear`, tratado pelo SessionStart).
 
 Regras principais do servidor (em `handleHookRequest`):
 
@@ -378,9 +391,9 @@ Durante uma chamada ativa, o poll no servidor fica mais rápido (20 ms em vez de
 - Se não há cliente WebSocket, o texto aparece pela SSE mas não há áudio.
 - Velocidade: 50 a 500 palavras por minuto (padrão 200).
 - O `say` só existe no macOS. Em outros sistemas este caminho não funciona.
-- A voz usada é a padrão do sistema. O campo `selectedVoice` é guardado pelo servidor,
-  mas o código de `/api/speak` não o repassa ao `say` (ou seja, não há escolha de voz
-  no servidor). Não verifiquei se isso muda algum comportamento da página.
+- A voz é escolhida no seletor "Voz do Claude" da página (lista de `say -v '?'`, pt-BR primeiro).
+  O servidor guarda `selectedVoice` (`system` ou `system:<nome>`) e passa `-v <nome>` ao `say`,
+  só se o nome existir na lista. Sem escolha, vale a voz padrão do sistema.
 
 ### Reconhecimento de voz no servidor (Swift)
 
@@ -438,8 +451,10 @@ Pré-requisitos: macOS, Node.js, Chrome e Claude Code.
    ```
 
 2. Confira que `plugin/.mcp.json` aponta para o `bin/cli.js` da sua cópia.
-   No repositório ele traz um caminho absoluto de uma máquina específica;
-   ajuste se o seu for diferente (veja [Segurança](#segurança-e-arquivos-que-não-devem-ir-ao-repositório)).
+   O caminho é `${HOME}/Documents/mcp-voice-hooks/bin/cli.js` (o Claude Code expande
+   `${HOME}`), então funciona em qualquer usuário que clone em `~/Documents/mcp-voice-hooks`.
+   Se clonou em outro lugar, edite esse caminho. O plugin é copiado para o cache do
+   Claude Code, por isso não dá para usar um caminho relativo ao plugin (`../bin/cli.js`).
 
 3. No Claude Code, adicione o marketplace local e instale o plugin:
 
@@ -548,26 +563,22 @@ npm start            # node dist/unified-server.js
   (depende do serviço do navegador). O reconhecimento Swift do servidor está em `en-US`
   e exige macOS 26+.
 - Só um cliente de áudio (WebSocket) por vez no servidor.
+- Várias sessões do Claude: só a primeira sobe o servidor (porta 5111); as outras são pontes (shims).
+  Se a dona cair, um shim assume a porta em até ~5 s (failover), mas as filas em memória se perdem.
+  Ainda não há como escolher/ver qual sessão é a dona.
 - As filas e sessões ficam em memória: reiniciar o servidor apaga a conversa.
   Só o consumo e os anexos são gravados em disco.
 - Muitas peças dependem de o Claude obedecer a instruções (rodar o waiter em
   segundo plano, chamar `speak`). Se ele não obedecer, a voz falha em silêncio.
-- Os caminhos absolutos em `plugin/.mcp.json` e o exemplo da barra de status
-  são específicos desta máquina.
+- O caminho em `plugin/.mcp.json` assume o clone em `~/Documents/mcp-voice-hooks`, e o exemplo
+  da barra de status é específico desta máquina.
 
 ## Problemas conhecidos e próximos passos
 
-- **Botão "Texto do terminal" não aparece quando o Claude usa `speak`.**
-  Em `src/usage.ts` (função `applyStopResult`, por volta da linha 612), o
-  `terminalText` só é gravado quando `msg.spokenText === undefined`. Mensagens
-  que vieram de um `speak` sempre têm `spokenText`, então o texto do terminal
-  nunca é anexado a elas e o botão não é criado. Próximo passo: decidir se o texto
-  do terminal deve ser gravado também nesses casos (talvez só quando for diferente
-  do que foi falado).
+- Escolher/ver qual sessão é a dona do servidor de voz e transferir a porta (issue #5) ainda não existe;
+  só há o failover automático. O menu ⋮ também não avisa quando a sessão excluída é a dona.
 - Não há arquivo `LICENSE` (veja [Créditos e licença](#créditos-e-licença)).
-- `plugin/.mcp.json` tem caminho absoluto de uma máquina; ver Segurança.
 - Reconhecimento Swift fixo em `en-US` (`swift/speech-recognizer/Sources/SpeechRecognizer/main.swift`).
-- `selectedVoice` é guardado pelo servidor mas não parece influenciar o `say`; vale confirmar.
 - Os endpoints legados (`dequeue-utterances`, `wait-for-utterances`,
   `validate-action`, `has-pending-utterances`) podem ser candidatos a remoção. Não verifiquei se algo ainda os usa.
 - `plans/` e `docs/plans/` guardam notas de design do upstream, não documentação do que está implementado.

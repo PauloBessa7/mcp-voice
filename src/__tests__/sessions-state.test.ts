@@ -8,12 +8,23 @@ const mk = (key: string, cwd: string | null, extra: any = {}) => ({
 });
 
 describe('uniqueLabels', () => {
-  it('dois cwds com o mesmo basename → sufixo "· 2"; mesmo cwd repete o rótulo', () => {
-    const l = uniqueLabels([mk('a', '/x/app'), mk('b', '/y/app'), mk('c', '/x/app'), mk('d', '/z/outro')]);
+  it('dois cwds com o mesmo basename → sufixo "· 2"', () => {
+    const l = uniqueLabels([mk('a', '/x/app'), mk('b', '/y/app'), mk('d', '/z/outro')]);
     expect(l.get('a')).toBe('app');
     expect(l.get('b')).toBe('app · 2');
-    expect(l.get('c')).toBe('app');
     expect(l.get('d')).toBe('outro');
+  });
+  it('várias sessões na mesma pasta → 4 primeiros caracteres do session_id', () => {
+    const l = uniqueLabels([
+      mk('950f1234', '/x/akson', { sessionId: '950f1234' }),
+      mk('457eabcd', '/x/akson', { sessionId: '457eabcd' }),
+      mk('sub', '/x/akson', { sessionId: '950f1234', agentId: 'ag' }),
+      mk('solo', '/x/outro', { sessionId: 'solo' }),
+    ]);
+    expect(l.get('950f1234')).toBe('akson · 950f');
+    expect(l.get('457eabcd')).toBe('akson · 457e');
+    expect(l.get('sub')).toBe('akson · 950f'); // subagente herda o rótulo da sessão principal
+    expect(l.get('solo')).toBe('outro');
   });
 });
 

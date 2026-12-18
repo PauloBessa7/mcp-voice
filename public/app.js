@@ -136,6 +136,8 @@ class MessengerClient {
         this.settingsContent = document.getElementById('settingsContent');
         this.speechRateSlider = document.getElementById('speechRate');
         this.speechRateInput = document.getElementById('speechRateInput');
+        this.systemVoiceSelect = document.getElementById('systemVoiceSelect');
+        this.systemVoice = localStorage.getItem('systemVoice') || ''; // nome de uma voz do macOS ('' = padrão)
         this.feedbackSoundModeSelect = document.getElementById('feedbackSoundMode');
         this.testTTSBtn = document.getElementById('testTTSBtn');
 
@@ -145,6 +147,7 @@ class MessengerClient {
         this.sidebarOpenBtn = document.getElementById('sidebarOpenBtn');
         this.sidebarToggleBtn = document.getElementById('sidebarToggleBtn');
         this.headerState = document.getElementById('headerState');
+        this.showIdleSessions = localStorage.getItem('showIdleSessions') === 'true'; // seção "Inativas" aberta?
         this.expandedGroups = new Set(); // sessionIds com subagentes visíveis
         this.narrowMq = window.matchMedia ? window.matchMedia('(max-width: 899px)') : { matches: false, addEventListener() {} };
         this.backgroundEnforcementToggle = document.getElementById('backgroundEnforcementToggle');
@@ -779,6 +782,21 @@ testTTSBtn: 'Testar voz', stopSpeechBtn: 'Interromper a fala (Esc)', usageBtn: '
         });
         if (this.sessionList) {
             this.sessionList.addEventListener('click', (e) => {
+                const clear = e.target.closest('.session-idle-clear');
+                if (clear) { e.stopPropagation(); this.deleteIdleSessions(); return; }
+                const idleToggle = e.target.closest('.session-idle-toggle');
+                if (idleToggle) {
+                    this.showIdleSessions = !this.showIdleSessions;
+                    localStorage.setItem('showIdleSessions', String(this.showIdleSessions));
+                    this.renderSessionList();
+                    return;
+                }
+                const menuBtn = e.target.closest('.session-menu-btn');
+                if (menuBtn) {
+                    e.stopPropagation();
+                    this.openSessionMenu(menuBtn, menuBtn.closest('.session-item').dataset.sessionKey);
+                    return;
+                }
                 const expand = e.target.closest('.session-expand');
                 if (expand) {
                     e.stopPropagation();
@@ -930,16 +948,29 @@ testTTSBtn: 'Testar voz', stopSpeechBtn: 'Interromper a fala (Esc)', usageBtn: '
                 html += `<button type="button" class="session-expand" data-group="${this.escapeHtml(session.sessionId)}" aria-expanded="${open}" aria-label="${t}" title="${t}">${window.Icons ? window.Icons.icon('chevronRight', 14) : '▸'}</button>`;
             }
             if (pending > 0) html += `<span class="session-badge" title="pendentes">${pending}</span>`;
+            if (!isSub) html += `<button type="button" class="session-menu-btn" aria-haspopup="menu" aria-expanded="false" aria-label="Mais ações da sessão ${this.escapeHtml(label)}" title="Mais ações">${window.Icons ? window.Icons.icon('more', 16) : '⋮'}</button>`;
             return html + '</div>';
         };
 
+        const renderGroup = (g, idle) => {
+            let h = `<div class="session-group${idle ? ' idle' : ''}">`;
+            if (g.main) h += row(g.main, g.subs.length);
+            if (!g.main || this.expandedGroups.has(g.main.sessionId)) g.subs.forEach(sub => { h += row(sub, 0); });
+            return h + '</div>';
+        };
+        const { live, idle } = U.partitionGroups(U.groupSessions(visible));
         let html = '';
-        U.groupSessions(visible).forEach((g) => {
-            html += '<div class="session-group">';
-            if (g.main) html += row(g.main, g.subs.length);
-            if (!g.main || this.expandedGroups.has(g.main.sessionId)) g.subs.forEach(sub => { html += row(sub, 0); });
+        live.forEach(g => { html += renderGroup(g, false); });
+        if (idle.length) {
+            // com filtro ativo a seção abre sozinha, para não esconder resultados
+            const open = this.showIdleSessions || !!this.sessionFilterText.trim();
+            const t = `${open ? 'Recolher' : 'Mostrar'} sessões inativas`;
+            html += '<div class="session-idle-head">';
+            html += `<button type="button" class="session-idle-toggle" aria-expanded="${open}" title="${t}"><span aria-hidden="true">${window.Icons ? window.Icons.icon('chevronRight', 14) : '▸'}</span>Inativas (${idle.length})</button>`;
+            html += `<button type="button" class="session-idle-clear" title="Excluir todas as sessões inativas">limpar</button>`;
             html += '</div>';
-        });
+            if (open) idle.forEach(g => { html += renderGroup(g, true); });
+        }
 
         // Só mexe no DOM se algo mudou (preserva o foco do teclado)
         if (html !== this._sessionHtml) {
@@ -953,6 +984,67 @@ testTTSBtn: 'Testar voz', stopSpeechBtn: 'Interromper a fala (Esc)', usageBtn: '
             }
         }
         this.renderHeaderSession();
+    }
+
+    // Menu ⋮ da sessão (uma única ação por enquanto: excluir)
+    openSessionMenu(btn, key) {
+        this.closeSessionMenu();
+        const menu = document.createElement('div');
+        menu.className = 'session-menu';
+        menu.setAttribute('role', 'menu');
+        menu.innerHTML = `<button type="button" role="menuitem">${window.Icons ? window.Icons.icon('trash', 16) : ''}Excluir sessão</button>`;
+        document.body.appendChild(menu);
+        const r = btn.getBoundingClientRect();
+        menu.style.top = `${Math.min(r.bottom + 4, window.innerHeight - menu.offsetHeight - 8)}px`;
+        menu.style.left = `${Math.max(8, Math.min(r.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 8))}px`;
+        btn.setAttribute('aria-expanded', 'true');
+        this._sessionMenu = { menu, btn };
+        const item = menu.querySelector('button');
+        item.focus();
+        item.addEventListener('click', () => { this.closeSessionMenu(); this.deleteSession(key); });
+        this._menuOutside = (e) => { if (!menu.contains(e.target)) this.closeSessionMenu(); };
+        this._menuKey = (e) => { if (e.key === 'Escape') { const b = btn; this.closeSessionMenu(); b.focus(); } };
+        setTimeout(() => document.addEventListener('mousedown', this._menuOutside), 0);
+        document.addEventListener('keydown', this._menuKey);
+    }
+
+    closeSessionMenu() {
+        if (!this._sessionMenu) return;
+        this._sessionMenu.menu.remove();
+        this._sessionMenu.btn.setAttribute('aria-expanded', 'false');
+        this._sessionMenu = null;
+        document.removeEventListener('mousedown', this._menuOutside);
+        document.removeEventListener('keydown', this._menuKey);
+    }
+
+    async deleteSession(key) {
+        const session = this.sessions.find(s => s.key === key);
+        if (!session) return;
+        const label = this.sessionDisplayLabel(session);
+        const msg = `Excluir a sessão "${label}"?\n\n` +
+            '• Ela sai da lista e as falas pendentes dela são descartadas.\n' +
+            '• O waiter dela é encerrado: o Claude dessa sessão para de acordar por voz até um novo Stop hook iniciar outro.\n' +
+            '• O terminal e a sessão do Claude NÃO são fechados; se ela voltar a mandar hooks, reaparece na lista.';
+        if (!window.confirm(msg)) return;
+        try {
+            const res = await fetch(`${this.baseUrl}/api/sessions/${encodeURIComponent(key)}`, { method: 'DELETE' });
+            if (!res.ok && res.status !== 404) throw new Error(`HTTP ${res.status}`);
+        } catch (error) {
+            this.debugLog('Failed to delete session:', error);
+        }
+        this.loadSessions();
+    }
+
+    async deleteIdleSessions() {
+        const idle = this.sessions.filter(s => !s.agentId && window.SessionUtils.isInactive(s));
+        if (!idle.length) return;
+        const pending = idle.reduce((n, s) => n + (s.pendingCount || 0), 0);
+        const msg = `Excluir ${idle.length} sessão(ões) inativa(s)?\n\n` +
+            (pending ? `${pending} fala(s) pendente(s) serão descartadas.\n` : '') +
+            'Sessões que voltarem a mandar hooks reaparecem na lista. Nenhum terminal é fechado.';
+        if (!window.confirm(msg)) return;
+        await Promise.all(idle.map(s => fetch(`${this.baseUrl}/api/sessions/${encodeURIComponent(s.key)}`, { method: 'DELETE' }).catch(() => {})));
+        this.loadSessions();
     }
 
     sessionDisplayLabel(session) {
@@ -1105,6 +1197,16 @@ testTTSBtn: 'Testar voz', stopSpeechBtn: 'Interromper a fala (Esc)', usageBtn: '
                 this.settingsToggleHeader.setAttribute('aria-expanded', 'false');
             }
         });
+
+        // Voz do Claude (say -v)
+        if (this.systemVoiceSelect) {
+            this.loadSystemVoices();
+            this.systemVoiceSelect.addEventListener('change', (e) => {
+                this.systemVoice = e.target.value;
+                localStorage.setItem('systemVoice', this.systemVoice);
+                this.syncSelectedVoiceToServer();
+            });
+        }
 
         // Speech rate slider
         if (this.speechRateSlider) {
@@ -1761,12 +1863,34 @@ testTTSBtn: 'Testar voz', stopSpeechBtn: 'Interromper a fala (Esc)', usageBtn: '
         }
     }
 
+    // Preenche o seletor com as vozes instaladas no macOS; vozes em português primeiro
+    async loadSystemVoices() {
+        try {
+            const res = await fetch(`${this.baseUrl}/api/system-voices`);
+            if (!res.ok) return;
+            const { voices } = await res.json();
+            const rank = (v) => (v.locale.startsWith('pt_') ? 0 : 1);
+            const sorted = [...voices].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+            for (const v of sorted) {
+                const opt = document.createElement('option');
+                opt.value = v.name;
+                opt.textContent = `${v.name} (${v.locale})`;
+                this.systemVoiceSelect.appendChild(opt);
+            }
+            if (this.systemVoice && !voices.some(v => v.name === this.systemVoice)) this.systemVoice = '';
+            this.systemVoiceSelect.value = this.systemVoice;
+            if (this.systemVoice) this.syncSelectedVoiceToServer();
+        } catch (error) {
+            this.debugLog('Failed to load system voices:', error);
+        }
+    }
+
     async syncSelectedVoiceToServer() {
         try {
             await fetch(`${this.baseUrl}/api/selected-voice`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ selectedVoice: 'system', speechRate: Math.round(this.speechRate * 200), feedbackSoundMode: this.feedbackSoundModeSelect ? this.feedbackSoundModeSelect.value : 'continuous' })
+                body: JSON.stringify({ selectedVoice: this.systemVoice ? `system:${this.systemVoice}` : 'system', speechRate: Math.round(this.speechRate * 200), feedbackSoundMode: this.feedbackSoundModeSelect ? this.feedbackSoundModeSelect.value : 'continuous' })
             });
         } catch (error) {
             this.debugLog('Failed to sync selected voice to server:', error);

@@ -23,6 +23,8 @@ import { UsageTracker, applyStopResult, type MessageUsage, type VoiceCost } from
 import { mountHealth, readVersion } from './health.js';
 import { HookWatchdog } from './hook-activity.js';
 import { CallState, mountCall } from './call-state.js';
+import { findClearPredecessor } from './session-clear.js';
+import { listSystemVoices, resolveSayVoice } from './system-voices.js';
 import { buildSessionList, SessionsNotifier, sessionsSignature, previewSignature } from './session-view.js';
 import { toSpokenText } from './speakable.js';
 import { AttachmentStore, mountAttachments, formatUtteranceBody, type AttachmentInfo } from './attachments.js';
@@ -265,26 +267,27 @@ const SPEECH_RECOGNIZER_AVAILABLE = !NO_TRANSCRIBE && SpeechRecognizer.binaryExi
 // Voice preferences (controlled by browser)
 let voicePreferences = {
   voiceActive: false,
-  selectedVoice: 'browser' as string,  // 'system' or 'browser:N'
+  selectedVoice: 'browser' as string,  // 'system' (voz padrão) ou 'system:<nome>' (voz do say)
   speechRate: 200 as number,  // words per minute for say -o rendering
   feedbackSoundMode: 'continuous' as 'once' | 'continuous' | 'off'
 };
 
 // Render TTS to WAV file using say -o (uncompressed PCM for best quality)
-function renderTtsToFile(text: string, rate: number): Promise<{ filePath: string; audioId: string }> {
+async function renderTtsToFile(text: string, rate: number): Promise<{ filePath: string; audioId: string }> {
+  const voice = resolveSayVoice(voicePreferences.selectedVoice, await listSystemVoices());
   const audioId = randomUUID();
   const filePath = `/tmp/mcp-voice-hooks-tts-${audioId}.wav`;
   const clampedRate = Math.max(50, Math.min(500, Math.round(rate)));
 
   return new Promise((resolve, reject) => {
-    ttsCurrentProcess = execFile('say', ['-r', String(clampedRate), '-o', filePath, '--file-format', 'WAVE', '--data-format', 'LEI16@22050', text], (error) => {
+    ttsCurrentProcess = execFile('say', [...(voice ? ['-v', voice] : []), '-r', String(clampedRate), '-o', filePath, '--file-format', 'WAVE', '--data-format', 'LEI16@22050', text], (error) => {
       ttsCurrentProcess = null;
       if (error) {
         // Clean up temp file on error
         fs.unlink(filePath, () => {});
         reject(error);
       } else {
-        debugLog(`[TTS Render] Rendered to ${filePath} (rate: ${clampedRate})`);
+        debugLog(`[TTS Render] Rendered to ${filePath} (rate: ${clampedRate}, voice: ${voice || 'padrão'})`);
         resolve({ filePath, audioId });
       }
     });
@@ -631,18 +634,26 @@ function getActiveSessionOrFirst(): SessionState {
   return getOrCreateSession(defaultKey);
 }
 
+// Remove uma sessão do mapa e tudo que depende dela (watchdog, waiter, chamada, seleção).
+// `waiterRegistry`, `callState` e `sessionsNotifier` são criados mais abaixo; só são usados depois do startup.
+function removeSession(key: string, reason: string): boolean {
+  const session = sessions.get(key);
+  if (!session) return false;
+  sessions.delete(key);
+  hookWatchdog.forget(key);
+  waiterRegistry.cancel(key);
+  callState.set(key, false);
+  if (key === selectedSessionKey) selectedSessionKey = null;
+  setImmediate(() => sessionsNotifier.check());
+  debugLog(`[Session] Removed (${reason}): key=${key} lastActivity=${session.lastActivity.toISOString()}`);
+  return true;
+}
+
 // Session TTL cleanup
 function cleanupSessions(): void {
   const now = Date.now();
   for (const [key, session] of sessions) {
-    if (now - session.lastActivity.getTime() > SESSION_TTL_MS) {
-      sessions.delete(key);
-      hookWatchdog.forget(key);
-      setImmediate(() => sessionsNotifier.check());
-      const wasActive = key === selectedSessionKey;
-      if (wasActive) selectedSessionKey = null;
-      debugLog(`[Session] TTL cleanup: key=${key} lastActivity=${session.lastActivity.toISOString()}`);
-    }
+    if (now - session.lastActivity.getTime() > SESSION_TTL_MS) removeSession(key, 'TTL');
   }
 }
 
@@ -1285,6 +1296,49 @@ function trackStopUsage(req: Request, session: SessionState): void {
     debugLog(`[Usage] erro: ${err}`);
   }
 }
+
+// SessionStart (source "clear"): o /clear troca o session_id. Passa seleção, chamada e fila da sessão antiga para a nova
+// e remove a antiga; sem isso o speak da sessão nova cai no ramo "background" e fica mudo.
+function migrateAfterClear(newKey: string, newCwd: string | null | undefined): string | null {
+  const oldKey = findClearPredecessor(sessions.values(), selectedSessionKey, newKey, newCwd);
+  if (!oldKey) return null;
+  const oldSession = sessions.get(oldKey)!;
+  const newSession = sessions.get(newKey)!;
+  newSession.queue.utterances.unshift(...oldSession.queue.utterances);
+  newSession.queue.messages.unshift(...oldSession.queue.messages);
+  oldSession.queue.utterances = [];
+  oldSession.queue.messages = [];
+  const wasInCall = callState.isActive(oldKey);
+  sessions.delete(oldKey);
+  hookWatchdog.forget(oldKey);
+  selectedSessionKey = newKey;
+  if (wasInCall) { callState.set(oldKey, false); callState.set(newKey, true); }
+  debugLog(`[Session] /clear: ${oldKey} → ${newKey} (chamada=${wasInCall})`);
+  setImmediate(() => sessionsNotifier.check());
+  broadcastSseEvent({ type: 'sessions-changed' });
+  return oldKey;
+}
+
+app.post('/api/hooks/session-start', (req: Request, res: Response) => {
+  logHookRequest(req, 'session-start');
+  const { key, agentId, session } = parseHookRequest(req);
+  if (req.body?.source === 'clear' && !agentId) migrateAfterClear(key, session.cwd);
+  res.json({});
+});
+
+// SessionEnd: a sessão foi fechada, então sai da lista na hora (sem esperar o TTL).
+// Com reason "clear" o Claude Code dispara SessionEnd da sessão antiga antes do SessionStart da nova:
+// nesse caso a sessão fica, para o SessionStart migrar chamada e seleção.
+app.post('/api/hooks/session-end', (req: Request, res: Response) => {
+  logHookRequest(req, 'session-end');
+  const sessionId = req.body?.session_id;
+  if (typeof sessionId === 'string' && sessionId && req.body?.reason !== 'clear') {
+    for (const s of Array.from(sessions.values())) {
+      if (s.sessionId === sessionId) removeSession(s.key, 'SessionEnd');
+    }
+  }
+  res.json({});
+});
 
 // Dedicated hook endpoints that return in Claude's expected format
 app.post('/api/hooks/stop', async (req: Request, res: Response) => {
@@ -1939,6 +1993,19 @@ app.get('/api/sessions', (_req: Request, res: Response) => {
   });
 });
 
+// Exclui a sessão (e os subagentes dela): descarta falas pendentes e encerra o waiter (410).
+// Não fecha o terminal do Claude; se a sessão voltar a mandar hooks, reaparece.
+app.delete('/api/sessions/:key', (req: Request, res: Response) => {
+  const session = sessions.get(req.params.key);
+  if (!session) { res.status(404).json({ error: 'Sessão não encontrada.' }); return; }
+  const group = session.agentId ? [session] : Array.from(sessions.values()).filter(s => s.sessionId === session.sessionId);
+  const discardedPending = group.reduce((n, s) => n + s.queue.utterances.filter(u => u.status === 'pending').length, 0);
+  const removed = group.map(s => s.key);
+  for (const s of group) removeSession(s.key, 'delete');
+  broadcastSseEvent({ type: 'sessions-changed' });
+  res.json({ success: true, removed, discardedPending, activeKey: selectedSessionKey });
+});
+
 app.post('/api/active-session', (req: Request, res: Response) => {
   const { key } = req.body;
 
@@ -2076,6 +2143,11 @@ app.post('/api/test-voice', async (req: Request, res: Response) => {
   }
 });
 
+// Vozes do sistema (say -v '?') para o seletor da página
+app.get('/api/system-voices', async (_req: Request, res: Response) => {
+  res.json({ voices: await listSystemVoices(), selectedVoice: voicePreferences.selectedVoice });
+});
+
 // Set selected voice preference (browser syncs this on voice dropdown change)
 app.post('/api/selected-voice', (req: Request, res: Response) => {
   const { selectedVoice, speechRate, feedbackSoundMode } = req.body;
@@ -2126,21 +2198,45 @@ const httpServer = http.createServer(app);
 attachWsUpgrade(httpServer);
 
 // Handle EADDRINUSE: another instance already owns the HTTP server.
-// This process will run as MCP shim only, proxying speak calls to the existing server.
+// This process runs as MCP shim only, proxying speak calls to the existing server.
+// Failover: um shim gerenciado pelo MCP tenta assumir a porta a cada FAILOVER_RETRY_MS; se o dono cair
+// (ex.: o usuário fechou a sessão que o iniciou), um dos shims vence a corrida e vira o servidor.
+// O estado em memória do dono anterior (filas, sessões) se perde; as sessões reaparecem pelos hooks.
+const FAILOVER_RETRY_MS = 5000;
+let shimAnnounced = false;
 httpServer.on('error', (err: NodeJS.ErrnoException) => {
   if (err.code === 'EADDRINUSE') {
     eaddrinuseDetected = true;
     const log = IS_MCP_MANAGED ? console.error : console.log;
-    log(`[HTTP] Port ${HTTP_PORT} already in use — another instance owns the HTTP server`);
-    log(`[HTTP] Running as MCP shim only, proxying to http://localhost:${HTTP_PORT}`);
+    if (!shimAnnounced) {
+      shimAnnounced = true;
+      log(`[HTTP] Port ${HTTP_PORT} already in use — another instance owns the HTTP server`);
+      log(`[HTTP] Running as MCP shim only, proxying to http://localhost:${HTTP_PORT}`);
+    }
+    if (IS_MCP_MANAGED) {
+      const t = setTimeout(() => {
+        eaddrinuseDetected = false; // se a porta estiver livre, o callback de listen assume o servidor
+        httpServer.listen(HTTP_PORT, BIND_HOST);
+      }, FAILOVER_RETRY_MS);
+      t.unref?.();
+    }
   } else {
     // Re-throw unexpected errors
     throw err;
   }
 });
 
-httpServer.listen(HTTP_PORT, BIND_HOST, async () => {
+// Um único ouvinte de 'listening' (as tentativas do failover chamam listen sem callback, para não acumular ouvintes)
+httpServer.on('listening', onHttpListening);
+httpServer.listen(HTTP_PORT, BIND_HOST);
+
+async function onHttpListening() {
   if (eaddrinuseDetected) return; // defensive guard
+  if (shimAnnounced) {
+    const log = IS_MCP_MANAGED ? console.error : console.log;
+    log(`[HTTP] Port ${HTTP_PORT} liberada: este processo assumiu o servidor (failover)`);
+    shimAnnounced = false;
+  }
 
   if (!BIND_IS_LOOPBACK) {
     const log = IS_MCP_MANAGED ? console.error : console.log;
@@ -2193,7 +2289,7 @@ httpServer.listen(HTTP_PORT, BIND_HOST, async () => {
 
   // Start HTTPS server in same process, sharing state with HTTP server
   startHttpsServer();
-});
+}
 
 // HTTPS server setup — only called from HTTP listen callback to ensure
 // it runs in the same process that owns the HTTP port and shared state.

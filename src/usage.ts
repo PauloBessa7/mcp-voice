@@ -608,8 +608,9 @@ export function applyStopResult(
   msg: { terminalText?: string; usage?: MessageUsage; spokenText?: string; voiceCost?: VoiceCost },
   result: StopResult,
 ): void {
-  // Mensagem que veio de um speak já traz a resposta completa: o texto do terminal não gera segundo conteúdo
-  if (result.terminalText && msg.spokenText === undefined) msg.terminalText = result.terminalText;
+  // Grava também quando houve speak: o texto do terminal traz tópicos, tabelas e código que a voz omite.
+  // O front só mostra o botão quando esse texto difere do balão.
+  if (result.terminalText) msg.terminalText = result.terminalText;
   const r = result.record;
   if (r) {
     const cost = voiceCostOf(r);

@@ -50,13 +50,13 @@
         return m ? m[0].toUpperCase() : '?';
     }
 
-    // Texto do avatar: 2 letras (iniciais das palavras) ou, para duplicatas "nome · 2", letra + número.
+    // Texto do avatar: 2 letras (iniciais das palavras) ou, para duplicatas "nome · 2" / "nome · 950f", letra + sufixo.
     function avatarText(label) {
         label = String(label || '');
-        const dup = label.match(/^(.*?)\s*·\s*(\d+)\s*$/);
+        const dup = label.match(/^(.*?)\s*·\s*(\S+)\s*$/);
         const base = dup ? dup[1] : label;
         const first = sessionInitial(base);
-        if (dup) return first + dup[2];
+        if (dup) return first + (/^\d+$/.test(dup[2]) ? dup[2] : dup[2].slice(0, 2));
         const words = base.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
         if (words.length >= 2) return (sessionInitial(words[0]) + sessionInitial(words[1]));
         const letters = (base.match(/[\p{L}\p{N}]/gu) || []);
@@ -132,6 +132,21 @@
         return groups;
     }
 
+    // Sessão inativa: sem servidor/waiter vivo, não selecionada e fora de chamada (vai para a seção recolhida "Inativas").
+    function isInactive(s) {
+        return !!s && !s.isActive && !s.inCall && !isServerRunning(s);
+    }
+
+    // Separa os grupos em ativos e inativos (o grupo só é inativo se a principal e todos os subagentes forem).
+    function partitionGroups(groups) {
+        const live = [], idle = [];
+        (groups || []).forEach(function (g) {
+            const all = (g.main ? [g.main] : []).concat(g.subs);
+            (all.every(isInactive) ? idle : live).push(g);
+        });
+        return { live: live, idle: idle };
+    }
+
     // Próximo item em foco para ↑/↓ (circular não: para nas pontas).
     function nextFocusIndex(count, current, key) {
         if (!count) return -1;
@@ -142,6 +157,6 @@
     }
 
     root.resolveSelectedSession = resolveSelectedSession;
-    root.SessionUtils = { shortTime: shortTime, previewLine: previewLine, filterSessions: filterSessions, FILTER_MIN_SESSIONS: FILTER_MIN_SESSIONS, serverInfo: serverInfo, needsWaiter: needsWaiter, dotState: dotState, DOT_TITLES: DOT_TITLES, avatarText: avatarText, isServerRunning: isServerRunning, relativeTime: relativeTime, sessionInitial: sessionInitial, groupSessions: groupSessions, nextFocusIndex: nextFocusIndex };
+    root.SessionUtils = { shortTime: shortTime, previewLine: previewLine, filterSessions: filterSessions, FILTER_MIN_SESSIONS: FILTER_MIN_SESSIONS, serverInfo: serverInfo, needsWaiter: needsWaiter, dotState: dotState, DOT_TITLES: DOT_TITLES, avatarText: avatarText, isServerRunning: isServerRunning, relativeTime: relativeTime, sessionInitial: sessionInitial, groupSessions: groupSessions, isInactive: isInactive, partitionGroups: partitionGroups, nextFocusIndex: nextFocusIndex };
     if (typeof module !== 'undefined' && module.exports) module.exports = { resolveSelectedSession, ...root.SessionUtils };
 })(typeof window !== 'undefined' ? window : globalThis);

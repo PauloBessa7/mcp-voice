@@ -4,7 +4,7 @@
       "type": "stdio",
       "command": "node",
       "args": [
-        "/Users/paulobessa/Documents/mcp-voice-hooks/bin/cli.js",
+        "${HOME}/Documents/mcp-voice-hooks/bin/cli.js",
         "--skip-hooks"
       ]
     }

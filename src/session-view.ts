@@ -49,18 +49,33 @@ export interface SessionViewDeps {
   windowMs?: number;
 }
 
-/** Rótulos sem duplicata: se dois cwds distintos têm o mesmo nome de pasta, o seguinte vira "nome · 2". */
+/**
+ * Rótulos sem duplicata:
+ * - pastas distintas com o mesmo nome: a seguinte vira "nome · 2";
+ * - várias sessões na mesma pasta: acrescenta os 4 primeiros caracteres do session_id ("nome · 950f").
+ */
 export function uniqueLabels(sessions: Array<Pick<SessionLike, 'key' | 'sessionId' | 'cwd'>>): Map<string, string> {
-  const out = new Map<string, string>();
-  const seen = new Map<string, string[]>(); // rótulo base → cwds distintos, em ordem de aparição
+  const folders = new Map<string, string[]>(); // rótulo base → cwds distintos, em ordem de aparição
+  const idsByFolder = new Map<string, Set<string>>(); // cwd (ou id:sessionId) → session_ids distintos
+  const idOf = (s: Pick<SessionLike, 'sessionId' | 'cwd'>) => s.cwd || `id:${s.sessionId}`;
   for (const s of sessions) {
     const base = sessionLabel(s.cwd, s.sessionId);
-    const id = s.cwd || `id:${s.sessionId}`;
-    const list = seen.get(base) || [];
-    let idx = list.indexOf(id);
-    if (idx < 0) { list.push(id); idx = list.length - 1; }
-    seen.set(base, list);
-    out.set(s.key, idx === 0 ? base : `${base} · ${idx + 1}`);
+    const id = idOf(s);
+    const list = folders.get(base) || [];
+    if (!list.includes(id)) list.push(id);
+    folders.set(base, list);
+    const ids = idsByFolder.get(id) || new Set<string>();
+    ids.add(s.sessionId);
+    idsByFolder.set(id, ids);
+  }
+  const out = new Map<string, string>();
+  for (const s of sessions) {
+    const base = sessionLabel(s.cwd, s.sessionId);
+    const id = idOf(s);
+    const idx = folders.get(base)!.indexOf(id);
+    let label = idx === 0 ? base : `${base} · ${idx + 1}`;
+    if (idsByFolder.get(id)!.size > 1) label += ` · ${s.sessionId.slice(0, 4)}`;
+    out.set(s.key, label);
   }
   return out;
 }

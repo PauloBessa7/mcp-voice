@@ -146,8 +146,18 @@ describe('R3-A3: prévia, hora relativa, filtro e servidor', () => {
     c.renderSessionList();
     return c;
   }
-  const mk = (n: number) => Array.from({ length: n }, (_, i) => ({ key: 's' + i, sessionId: 's' + i, label: 'proj-' + i, waiterAlive: i === 0, lastActivity: new Date().toISOString(),
+  const mk = (n: number) => Array.from({ length: n }, (_, i) => ({ key: 's' + i, sessionId: 's' + i, label: 'proj-' + i, waiterAlive: i === 0, serverRunning: true, lastActivity: new Date().toISOString(),
     lastMessagePreview: i === 1 ? 'Você consegue ' + 'muito '.repeat(40) + 'longo' : 'ok ' + i, lastMessageRole: i === 1 ? 'user' : 'assistant', lastMessageAt: new Date(Date.now() - 5 * 60_000).toISOString() }));
+
+  it('sessões inativas ficam numa seção recolhida "Inativas"; o filtro e o clique a abrem', () => {
+    const base = mk(3).map((x: any, i: number) => ({ ...x, serverRunning: i === 0 }));
+    const closed = renderWith(base);
+    expect((closed.sessionList.innerHTML.match(/role="listitem"/g) || []).length).toBe(1);
+    expect(closed.sessionList.innerHTML).toContain('Inativas (2)');
+    const open = renderWith(base, 'proj-2');
+    expect(open.sessionList.innerHTML).toContain('proj-2'); // filtro abre a seção
+    expect(open.sessionList.innerHTML).toContain('session-group idle');
+  });
 
   it('mostra prévia, hora relativa e tooltip; prévia longa fica na mesma linha (truncada por CSS)', () => {
     const c = renderWith(mk(3));

@@ -27,6 +27,11 @@ while :; do
     204)
       FAIL_START=0
       ;;
+    410)
+      # sessão excluída pela página de voz: sai sem tentar de novo
+      echo "Sessão excluída pela página de voz; waiter encerrado. Um novo Stop hook pode iniciar outro."
+      exit 0
+      ;;
     *)
       NOW="$(date +%s)"
       [ "$FAIL_START" -eq 0 ] && FAIL_START="$NOW"
