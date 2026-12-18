@@ -493,10 +493,17 @@
         .session-expand svg { transition: transform 0.15s; }
         .session-expand[aria-expanded="true"] svg { transform: rotate(90deg); }
 
+        .session-menu-btn { background: none; border: none; color: var(--text-muted); cursor: pointer; padding: 2px; border-radius: 4px; display: none; flex-shrink: 0; }
+        .session-item:hover .session-menu-btn, .session-item:focus-within .session-menu-btn, .session-menu-btn[aria-expanded="true"] { display: inline-flex; }
+        .session-menu-btn:hover { background: var(--surface-2); color: var(--text); }
+        .session-menu { position: fixed; z-index: 1000; min-width: 170px; padding: 4px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.25); }
+        .session-menu button { display: flex; align-items: center; gap: 8px; width: 100%; background: none; border: none; color: var(--danger); font: inherit; font-size: 13px; padding: 7px 10px; border-radius: 6px; cursor: pointer; text-align: left; }
+        .session-menu button:hover, .session-menu button:focus-visible { background: var(--surface-2); }
         .session-idle-toggle { display: flex; align-items: center; gap: 6px; width: 100%; background: none; border: none; color: var(--text-muted); font: inherit; font-size: 12px; padding: 8px 8px 4px; cursor: pointer; text-align: left; }
         .session-idle-toggle svg { transition: transform 0.15s; }
         .session-idle-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
         .session-idle-head { display: flex; align-items: center; padding-right: 8px; }
+        .session-idle-clear { background: none; border: none; cursor: pointer; font: inherit; color: var(--text-muted); text-decoration: underline; font-size: 11px; }
         .session-group.idle .session-item { opacity: 0.6; }
         .session-sidebar.collapsed .session-menu-btn,
         .session-sidebar.collapsed .session-idle-head { display: none; }

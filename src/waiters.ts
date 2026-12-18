@@ -217,6 +217,7 @@ export function mountWaitUtterance(app: Express, deps: WaitEndpointDeps): void {
     const session = deps.getSession(key, sessionId, agentId);
     const pollMs = deps.pollMs ?? 100;
 
+    const gen = deps.registry.generation(key);
     let closed = false;
     res.on('close', () => { closed = true; });
     deps.registry.begin(key);
@@ -224,6 +225,10 @@ export function mountWaitUtterance(app: Express, deps: WaitEndpointDeps): void {
     try {
       const deadline = Date.now() + seconds * 1000;
       while (!closed) {
+        if (deps.registry.generation(key) !== gen) {
+          res.status(410).json({ error: 'session-deleted', message: 'Sessão excluída pela página de voz.' });
+          return;
+        }
         const got = dequeuePending(session.queue);
         if (got.length > 0) {
           delivered = true;

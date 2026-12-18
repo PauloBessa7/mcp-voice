@@ -782,11 +782,19 @@ testTTSBtn: 'Testar voz', stopSpeechBtn: 'Interromper a fala (Esc)', usageBtn: '
         });
         if (this.sessionList) {
             this.sessionList.addEventListener('click', (e) => {
+                const clear = e.target.closest('.session-idle-clear');
+                if (clear) { e.stopPropagation(); this.deleteIdleSessions(); return; }
                 const idleToggle = e.target.closest('.session-idle-toggle');
                 if (idleToggle) {
                     this.showIdleSessions = !this.showIdleSessions;
                     localStorage.setItem('showIdleSessions', String(this.showIdleSessions));
                     this.renderSessionList();
+                    return;
+                }
+                const menuBtn = e.target.closest('.session-menu-btn');
+                if (menuBtn) {
+                    e.stopPropagation();
+                    this.openSessionMenu(menuBtn, menuBtn.closest('.session-item').dataset.sessionKey);
                     return;
                 }
                 const expand = e.target.closest('.session-expand');
@@ -940,6 +948,7 @@ testTTSBtn: 'Testar voz', stopSpeechBtn: 'Interromper a fala (Esc)', usageBtn: '
                 html += `<button type="button" class="session-expand" data-group="${this.escapeHtml(session.sessionId)}" aria-expanded="${open}" aria-label="${t}" title="${t}">${window.Icons ? window.Icons.icon('chevronRight', 14) : '▸'}</button>`;
             }
             if (pending > 0) html += `<span class="session-badge" title="pendentes">${pending}</span>`;
+            if (!isSub) html += `<button type="button" class="session-menu-btn" aria-haspopup="menu" aria-expanded="false" aria-label="Mais ações da sessão ${this.escapeHtml(label)}" title="Mais ações">${window.Icons ? window.Icons.icon('more', 16) : '⋮'}</button>`;
             return html + '</div>';
         };
 
@@ -958,8 +967,10 @@ testTTSBtn: 'Testar voz', stopSpeechBtn: 'Interromper a fala (Esc)', usageBtn: '
             const t = `${open ? 'Recolher' : 'Mostrar'} sessões inativas`;
             html += '<div class="session-idle-head">';
             html += `<button type="button" class="session-idle-toggle" aria-expanded="${open}" title="${t}"><span aria-hidden="true">${window.Icons ? window.Icons.icon('chevronRight', 14) : '▸'}</span>Inativas (${idle.length})</button>`;
+            html += `<button type="button" class="session-idle-clear" title="Excluir todas as sessões inativas">limpar</button>`;
             html += '</div>';
-        });
+            if (open) idle.forEach(g => { html += renderGroup(g, true); });
+        }
 
         // Só mexe no DOM se algo mudou (preserva o foco do teclado)
         if (html !== this._sessionHtml) {

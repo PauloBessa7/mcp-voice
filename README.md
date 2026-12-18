@@ -258,6 +258,7 @@ Conferidos em `src/*.ts`. Os que o usuário final mais usa:
 | `GET /api/tts-events` | SSE com eventos para a página |
 | `GET /ws/audio` (WebSocket) | Áudio do microfone para o servidor e áudio TTS de volta |
 | `GET /api/sessions`, `POST /api/active-session` | Sessões e seleção |
+| `DELETE /api/sessions/:key` | Exclui a sessão (descarta falas pendentes e encerra o waiter com 410) |
 | `GET /api/system-voices` | Vozes do macOS (`say -v '?'`) para o seletor da página |
 | `POST /api/hooks/session-start`, `POST /api/hooks/session-end` | Hooks SessionStart (`clear`) e SessionEnd |
 | `POST /api/call`, `GET /api/call` | Chamada contínua (heartbeat) |
@@ -315,7 +316,10 @@ Estados mostrados na interface (`public/voice-state.js`):
 A pílula flutuante só aparece em Falando e Pensando, com o tempo do turno.
 O botão "Interromper" só aparece em Falando.
 
-Sidebar: lista as sessões do Claude Code, com nome do projeto (basename do `cwd`;
+Sidebar: sessões sem servidor/waiter vivo (e fora de chamada) vão para a seção recolhida
+"Inativas", com botão "limpar". Cada sessão tem um menu ⋮ com "Excluir sessão" (confirmação
+explica o efeito; o terminal do Claude não é fechado). Rótulos repetidos na mesma pasta ganham
+os 4 primeiros caracteres do id (`akson · 950f`). Lista as sessões do Claude Code, com nome do projeto (basename do `cwd`;
 sem `cwd`, os 8 primeiros caracteres do id), ponto de status, prévia da última
 mensagem e selo de chamada. Quando duas sessões têm o mesmo nome o rótulo é
 desambiguado (`uniqueLabels`). Trocar de sessão durante uma chamada pede confirmação.

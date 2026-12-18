@@ -1993,6 +1993,19 @@ app.get('/api/sessions', (_req: Request, res: Response) => {
   });
 });
 
+// Exclui a sessão (e os subagentes dela): descarta falas pendentes e encerra o waiter (410).
+// Não fecha o terminal do Claude; se a sessão voltar a mandar hooks, reaparece.
+app.delete('/api/sessions/:key', (req: Request, res: Response) => {
+  const session = sessions.get(req.params.key);
+  if (!session) { res.status(404).json({ error: 'Sessão não encontrada.' }); return; }
+  const group = session.agentId ? [session] : Array.from(sessions.values()).filter(s => s.sessionId === session.sessionId);
+  const discardedPending = group.reduce((n, s) => n + s.queue.utterances.filter(u => u.status === 'pending').length, 0);
+  const removed = group.map(s => s.key);
+  for (const s of group) removeSession(s.key, 'delete');
+  broadcastSseEvent({ type: 'sessions-changed' });
+  res.json({ success: true, removed, discardedPending, activeKey: selectedSessionKey });
+});
+
 app.post('/api/active-session', (req: Request, res: Response) => {
   const { key } = req.body;
 
