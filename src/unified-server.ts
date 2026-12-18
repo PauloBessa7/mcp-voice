@@ -23,6 +23,7 @@ import { UsageTracker, applyStopResult, type MessageUsage, type VoiceCost } from
 import { mountHealth, readVersion } from './health.js';
 import { HookWatchdog } from './hook-activity.js';
 import { CallState, mountCall } from './call-state.js';
+import { findClearPredecessor } from './session-clear.js';
 import { buildSessionList, SessionsNotifier, sessionsSignature, previewSignature } from './session-view.js';
 import { toSpokenText } from './speakable.js';
 import { AttachmentStore, mountAttachments, formatUtteranceBody, type AttachmentInfo } from './attachments.js';
@@ -1285,6 +1286,35 @@ function trackStopUsage(req: Request, session: SessionState): void {
     debugLog(`[Usage] erro: ${err}`);
   }
 }
+
+// SessionStart (source "clear"): o /clear troca o session_id. Passa seleção, chamada e fila da sessão antiga para a nova
+// e remove a antiga; sem isso o speak da sessão nova cai no ramo "background" e fica mudo.
+function migrateAfterClear(newKey: string, newCwd: string | null | undefined): string | null {
+  const oldKey = findClearPredecessor(sessions.values(), selectedSessionKey, newKey, newCwd);
+  if (!oldKey) return null;
+  const oldSession = sessions.get(oldKey)!;
+  const newSession = sessions.get(newKey)!;
+  newSession.queue.utterances.unshift(...oldSession.queue.utterances);
+  newSession.queue.messages.unshift(...oldSession.queue.messages);
+  oldSession.queue.utterances = [];
+  oldSession.queue.messages = [];
+  const wasInCall = callState.isActive(oldKey);
+  sessions.delete(oldKey);
+  hookWatchdog.forget(oldKey);
+  selectedSessionKey = newKey;
+  if (wasInCall) { callState.set(oldKey, false); callState.set(newKey, true); }
+  debugLog(`[Session] /clear: ${oldKey} → ${newKey} (chamada=${wasInCall})`);
+  setImmediate(() => sessionsNotifier.check());
+  broadcastSseEvent({ type: 'sessions-changed' });
+  return oldKey;
+}
+
+app.post('/api/hooks/session-start', (req: Request, res: Response) => {
+  logHookRequest(req, 'session-start');
+  const { key, agentId, session } = parseHookRequest(req);
+  if (req.body?.source === 'clear' && !agentId) migrateAfterClear(key, session.cwd);
+  res.json({});
+});
 
 // Dedicated hook endpoints that return in Claude's expected format
 app.post('/api/hooks/stop', async (req: Request, res: Response) => {

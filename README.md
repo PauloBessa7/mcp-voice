@@ -258,6 +258,7 @@ Conferidos em `src/*.ts`. Os que o usuário final mais usa:
 | `GET /api/tts-events` | SSE com eventos para a página |
 | `GET /ws/audio` (WebSocket) | Áudio do microfone para o servidor e áudio TTS de volta |
 | `GET /api/sessions`, `POST /api/active-session` | Sessões e seleção |
+| `POST /api/hooks/session-start`, `POST /api/hooks/session-end` | Hooks SessionStart (`clear`) e SessionEnd |
 | `POST /api/call`, `GET /api/call` | Chamada contínua (heartbeat) |
 | `POST /api/voice-active` | Liga/desliga a voz |
 | `POST /api/selected-voice` | Voz, velocidade e modo de som de feedback |
@@ -328,6 +329,13 @@ Definidos em `plugin/hooks/hooks.json`. Todos fazem `curl` para o servidor, na p
 | `Stop` | (qualquer) | `/api/hooks/stop` |
 | `PreToolUse` | `_voice-hooks__speak$` | `/api/hooks/pre-speak` |
 | `PostToolUse` | `^(?!.*_voice-hooks__)` (tudo menos as ferramentas deste MCP) | `/api/hooks/post-tool` |
+| `SessionStart` | `clear` | `/api/hooks/session-start` |
+| `SessionEnd` | (qualquer) | `/api/hooks/session-end` |
+
+Depois de um `/clear` o Claude Code troca o `session_id`. O hook `SessionStart` (`clear`)
+move a seleção, a chamada e a fila da sessão antiga (mesma pasta, a que estava selecionada)
+para a nova e remove a antiga; sem isso o `speak` da sessão nova ficava sem áudio.
+O `SessionEnd` tira da lista a sessão fechada (exceto `reason: clear`, tratado pelo SessionStart).
 
 Regras principais do servidor (em `handleHookRequest`):
 
