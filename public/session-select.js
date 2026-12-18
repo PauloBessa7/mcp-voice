@@ -50,13 +50,13 @@
         return m ? m[0].toUpperCase() : '?';
     }
 
-    // Texto do avatar: 2 letras (iniciais das palavras) ou, para duplicatas "nome · 2", letra + número.
+    // Texto do avatar: 2 letras (iniciais das palavras) ou, para duplicatas "nome · 2" / "nome · 950f", letra + sufixo.
     function avatarText(label) {
         label = String(label || '');
-        const dup = label.match(/^(.*?)\s*·\s*(\d+)\s*$/);
+        const dup = label.match(/^(.*?)\s*·\s*(\S+)\s*$/);
         const base = dup ? dup[1] : label;
         const first = sessionInitial(base);
-        if (dup) return first + dup[2];
+        if (dup) return first + (/^\d+$/.test(dup[2]) ? dup[2] : dup[2].slice(0, 2));
         const words = base.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
         if (words.length >= 2) return (sessionInitial(words[0]) + sessionInitial(words[1]));
         const letters = (base.match(/[\p{L}\p{N}]/gu) || []);
