@@ -446,8 +446,10 @@ Pré-requisitos: macOS, Node.js, Chrome e Claude Code.
    ```
 
 2. Confira que `plugin/.mcp.json` aponta para o `bin/cli.js` da sua cópia.
-   No repositório ele traz um caminho absoluto de uma máquina específica;
-   ajuste se o seu for diferente (veja [Segurança](#segurança-e-arquivos-que-não-devem-ir-ao-repositório)).
+   O caminho é `${HOME}/Documents/mcp-voice-hooks/bin/cli.js` (o Claude Code expande
+   `${HOME}`), então funciona em qualquer usuário que clone em `~/Documents/mcp-voice-hooks`.
+   Se clonou em outro lugar, edite esse caminho. O plugin é copiado para o cache do
+   Claude Code, por isso não dá para usar um caminho relativo ao plugin (`../bin/cli.js`).
 
 3. No Claude Code, adicione o marketplace local e instale o plugin:
 
@@ -560,8 +562,8 @@ npm start            # node dist/unified-server.js
   Só o consumo e os anexos são gravados em disco.
 - Muitas peças dependem de o Claude obedecer a instruções (rodar o waiter em
   segundo plano, chamar `speak`). Se ele não obedecer, a voz falha em silêncio.
-- Os caminhos absolutos em `plugin/.mcp.json` e o exemplo da barra de status
-  são específicos desta máquina.
+- O caminho em `plugin/.mcp.json` assume o clone em `~/Documents/mcp-voice-hooks`, e o exemplo
+  da barra de status é específico desta máquina.
 
 ## Problemas conhecidos e próximos passos
 
@@ -573,7 +575,6 @@ npm start            # node dist/unified-server.js
   do terminal deve ser gravado também nesses casos (talvez só quando for diferente
   do que foi falado).
 - Não há arquivo `LICENSE` (veja [Créditos e licença](#créditos-e-licença)).
-- `plugin/.mcp.json` tem caminho absoluto de uma máquina; ver Segurança.
 - Reconhecimento Swift fixo em `en-US` (`swift/speech-recognizer/Sources/SpeechRecognizer/main.swift`).
 - `selectedVoice` é guardado pelo servidor mas não parece influenciar o `say`; vale confirmar.
 - Os endpoints legados (`dequeue-utterances`, `wait-for-utterances`,
