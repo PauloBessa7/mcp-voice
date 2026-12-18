@@ -258,6 +258,7 @@ Conferidos em `src/*.ts`. Os que o usuário final mais usa:
 | `GET /api/tts-events` | SSE com eventos para a página |
 | `GET /ws/audio` (WebSocket) | Áudio do microfone para o servidor e áudio TTS de volta |
 | `GET /api/sessions`, `POST /api/active-session` | Sessões e seleção |
+| `GET /api/system-voices` | Vozes do macOS (`say -v '?'`) para o seletor da página |
 | `POST /api/hooks/session-start`, `POST /api/hooks/session-end` | Hooks SessionStart (`clear`) e SessionEnd |
 | `POST /api/call`, `GET /api/call` | Chamada contínua (heartbeat) |
 | `POST /api/voice-active` | Liga/desliga a voz |
@@ -386,9 +387,9 @@ Durante uma chamada ativa, o poll no servidor fica mais rápido (20 ms em vez de
 - Se não há cliente WebSocket, o texto aparece pela SSE mas não há áudio.
 - Velocidade: 50 a 500 palavras por minuto (padrão 200).
 - O `say` só existe no macOS. Em outros sistemas este caminho não funciona.
-- A voz usada é a padrão do sistema. O campo `selectedVoice` é guardado pelo servidor,
-  mas o código de `/api/speak` não o repassa ao `say` (ou seja, não há escolha de voz
-  no servidor). Não verifiquei se isso muda algum comportamento da página.
+- A voz é escolhida no seletor "Voz do Claude" da página (lista de `say -v '?'`, pt-BR primeiro).
+  O servidor guarda `selectedVoice` (`system` ou `system:<nome>`) e passa `-v <nome>` ao `say`,
+  só se o nome existir na lista. Sem escolha, vale a voz padrão do sistema.
 
 ### Reconhecimento de voz no servidor (Swift)
 
@@ -576,7 +577,6 @@ npm start            # node dist/unified-server.js
   do que foi falado).
 - Não há arquivo `LICENSE` (veja [Créditos e licença](#créditos-e-licença)).
 - Reconhecimento Swift fixo em `en-US` (`swift/speech-recognizer/Sources/SpeechRecognizer/main.swift`).
-- `selectedVoice` é guardado pelo servidor mas não parece influenciar o `say`; vale confirmar.
 - Os endpoints legados (`dequeue-utterances`, `wait-for-utterances`,
   `validate-action`, `has-pending-utterances`) podem ser candidatos a remoção. Não verifiquei se algo ainda os usa.
 - `plans/` e `docs/plans/` guardam notas de design do upstream, não documentação do que está implementado.

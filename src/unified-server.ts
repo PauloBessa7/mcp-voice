@@ -24,6 +24,7 @@ import { mountHealth, readVersion } from './health.js';
 import { HookWatchdog } from './hook-activity.js';
 import { CallState, mountCall } from './call-state.js';
 import { findClearPredecessor } from './session-clear.js';
+import { listSystemVoices, resolveSayVoice } from './system-voices.js';
 import { buildSessionList, SessionsNotifier, sessionsSignature, previewSignature } from './session-view.js';
 import { toSpokenText } from './speakable.js';
 import { AttachmentStore, mountAttachments, formatUtteranceBody, type AttachmentInfo } from './attachments.js';
@@ -266,26 +267,27 @@ const SPEECH_RECOGNIZER_AVAILABLE = !NO_TRANSCRIBE && SpeechRecognizer.binaryExi
 // Voice preferences (controlled by browser)
 let voicePreferences = {
   voiceActive: false,
-  selectedVoice: 'browser' as string,  // 'system' or 'browser:N'
+  selectedVoice: 'browser' as string,  // 'system' (voz padrão) ou 'system:<nome>' (voz do say)
   speechRate: 200 as number,  // words per minute for say -o rendering
   feedbackSoundMode: 'continuous' as 'once' | 'continuous' | 'off'
 };
 
 // Render TTS to WAV file using say -o (uncompressed PCM for best quality)
-function renderTtsToFile(text: string, rate: number): Promise<{ filePath: string; audioId: string }> {
+async function renderTtsToFile(text: string, rate: number): Promise<{ filePath: string; audioId: string }> {
+  const voice = resolveSayVoice(voicePreferences.selectedVoice, await listSystemVoices());
   const audioId = randomUUID();
   const filePath = `/tmp/mcp-voice-hooks-tts-${audioId}.wav`;
   const clampedRate = Math.max(50, Math.min(500, Math.round(rate)));
 
   return new Promise((resolve, reject) => {
-    ttsCurrentProcess = execFile('say', ['-r', String(clampedRate), '-o', filePath, '--file-format', 'WAVE', '--data-format', 'LEI16@22050', text], (error) => {
+    ttsCurrentProcess = execFile('say', [...(voice ? ['-v', voice] : []), '-r', String(clampedRate), '-o', filePath, '--file-format', 'WAVE', '--data-format', 'LEI16@22050', text], (error) => {
       ttsCurrentProcess = null;
       if (error) {
         // Clean up temp file on error
         fs.unlink(filePath, () => {});
         reject(error);
       } else {
-        debugLog(`[TTS Render] Rendered to ${filePath} (rate: ${clampedRate})`);
+        debugLog(`[TTS Render] Rendered to ${filePath} (rate: ${clampedRate}, voice: ${voice || 'padrão'})`);
         resolve({ filePath, audioId });
       }
     });
@@ -2104,6 +2106,11 @@ app.post('/api/test-voice', async (req: Request, res: Response) => {
     debugLog(`[TestVoice] Failed: ${error}`);
     res.status(500).json({ error: 'Failed to test voice' });
   }
+});
+
+// Vozes do sistema (say -v '?') para o seletor da página
+app.get('/api/system-voices', async (_req: Request, res: Response) => {
+  res.json({ voices: await listSystemVoices(), selectedVoice: voicePreferences.selectedVoice });
 });
 
 // Set selected voice preference (browser syncs this on voice dropdown change)
