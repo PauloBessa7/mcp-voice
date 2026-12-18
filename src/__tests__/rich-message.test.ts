@@ -64,7 +64,7 @@ describe('mensagem rica única por resposta', () => {
       await server.lastStopTracking;
     };
 
-    it('speak + Stop com terminalText → 1 só mensagem do assistente, sem terminalText', async () => {
+    it('speak + Stop com terminalText → 1 só mensagem do assistente, com terminalText para o botão do terminal', async () => {
       await post('/api/potential-utterances', { text: 'oi' });
       await post('/api/dequeue-utterances', {}); // entrega a fala
       await speak('Resposta falada.');
@@ -72,7 +72,7 @@ describe('mensagem rica única por resposta', () => {
       await stop('Pronto.');
       const assistants = (await conversation()).filter((m: any) => m.role === 'assistant');
       expect(assistants).toHaveLength(1);
-      expect(assistants[0].terminalText).toBeUndefined();
+      expect(assistants[0].terminalText).toBe('Pronto.');
     });
 
     it('turno sem speak → o texto final vira um balão não lido (fallback)', async () => {
