@@ -1,10 +1,10 @@
-import { findClearPredecessor } from '../session-clear.js';
-import { parseSayVoices, resolveSayVoice } from '../system-voices.js';
+import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import vm from 'vm';
-import express from 'express';
 import type { AddressInfo } from 'net';
+import { findClearPredecessor } from '../session-clear.js';
+import { parseSayVoices, resolveSayVoice } from '../system-voices.js';
 import { WaiterRegistry, mountWaitUtterance } from '../waiters.js';
 
 const key = (sid: string, agent = 'main') => JSON.stringify([sid, agent]);
@@ -51,6 +51,28 @@ describe('#3 vozes do sistema', () => {
   });
 });
 
+describe('#7 cancelar o waiter (410)', () => {
+  it('long-poll pendente responde 410 depois de registry.cancel', async () => {
+    const registry = new WaiterRegistry();
+    const app = express();
+    const queue = { utterances: [] as any[], markDelivered: () => {} };
+    mountWaitUtterance(app, { registry, getSession: () => ({ queue }), format: () => '', pollMs: 10 });
+    const server = await new Promise<import('http').Server>(r => { const sv = app.listen(0, '127.0.0.1', () => r(sv)); });
+    try {
+      const port = (server.address() as AddressInfo).port;
+      const pending = fetch(`http://127.0.0.1:${port}/api/wait-utterance?session=sess1&timeout=5`);
+      await new Promise(r => setTimeout(r, 100));
+      expect(registry.isAlive(key('sess1'))).toBe(true);
+      registry.cancel(key('sess1'));
+      const res = await pending;
+      expect(res.status).toBe(410);
+      expect(registry.isAlive(key('sess1'))).toBe(false);
+    } finally {
+      server.close();
+    }
+  });
+});
+
 describe('#6 sessões inativas na barra lateral', () => {
   const win: any = {};
   vm.runInNewContext(fs.readFileSync(path.join(process.cwd(), 'public', 'session-select.js'), 'utf8'), { window: win, Date, Number, String, Object, Math });
@@ -74,25 +96,3 @@ describe('#6 sessões inativas na barra lateral', () => {
     expect(U.avatarText('cifra-finance · 2')).toBe('C2');
   });
 });
-describe('#7 cancelar o waiter (410)', () => {
-  it('long-poll pendente responde 410 depois de registry.cancel', async () => {
-    const registry = new WaiterRegistry();
-    const app = express();
-    const queue = { utterances: [] as any[], markDelivered: () => {} };
-    mountWaitUtterance(app, { registry, getSession: () => ({ queue }), format: () => '', pollMs: 10 });
-    const server = await new Promise<import('http').Server>(r => { const sv = app.listen(0, '127.0.0.1', () => r(sv)); });
-    try {
-      const port = (server.address() as AddressInfo).port;
-      const pending = fetch(`http://127.0.0.1:${port}/api/wait-utterance?session=sess1&timeout=5`);
-      await new Promise(r => setTimeout(r, 100));
-      expect(registry.isAlive(key('sess1'))).toBe(true);
-      registry.cancel(key('sess1'));
-      const res = await pending;
-      expect(res.status).toBe(410);
-      expect(registry.isAlive(key('sess1'))).toBe(false);
-    } finally {
-      server.close();
-    }
-  });
-});
-
