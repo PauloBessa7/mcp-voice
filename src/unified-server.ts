@@ -2185,21 +2185,45 @@ const httpServer = http.createServer(app);
 attachWsUpgrade(httpServer);
 
 // Handle EADDRINUSE: another instance already owns the HTTP server.
-// This process will run as MCP shim only, proxying speak calls to the existing server.
+// This process runs as MCP shim only, proxying speak calls to the existing server.
+// Failover: um shim gerenciado pelo MCP tenta assumir a porta a cada FAILOVER_RETRY_MS; se o dono cair
+// (ex.: o usuário fechou a sessão que o iniciou), um dos shims vence a corrida e vira o servidor.
+// O estado em memória do dono anterior (filas, sessões) se perde; as sessões reaparecem pelos hooks.
+const FAILOVER_RETRY_MS = 5000;
+let shimAnnounced = false;
 httpServer.on('error', (err: NodeJS.ErrnoException) => {
   if (err.code === 'EADDRINUSE') {
     eaddrinuseDetected = true;
     const log = IS_MCP_MANAGED ? console.error : console.log;
-    log(`[HTTP] Port ${HTTP_PORT} already in use — another instance owns the HTTP server`);
-    log(`[HTTP] Running as MCP shim only, proxying to http://localhost:${HTTP_PORT}`);
+    if (!shimAnnounced) {
+      shimAnnounced = true;
+      log(`[HTTP] Port ${HTTP_PORT} already in use — another instance owns the HTTP server`);
+      log(`[HTTP] Running as MCP shim only, proxying to http://localhost:${HTTP_PORT}`);
+    }
+    if (IS_MCP_MANAGED) {
+      const t = setTimeout(() => {
+        eaddrinuseDetected = false; // se a porta estiver livre, o callback de listen assume o servidor
+        httpServer.listen(HTTP_PORT, BIND_HOST);
+      }, FAILOVER_RETRY_MS);
+      t.unref?.();
+    }
   } else {
     // Re-throw unexpected errors
     throw err;
   }
 });
 
-httpServer.listen(HTTP_PORT, BIND_HOST, async () => {
+// Um único ouvinte de 'listening' (as tentativas do failover chamam listen sem callback, para não acumular ouvintes)
+httpServer.on('listening', onHttpListening);
+httpServer.listen(HTTP_PORT, BIND_HOST);
+
+async function onHttpListening() {
   if (eaddrinuseDetected) return; // defensive guard
+  if (shimAnnounced) {
+    const log = IS_MCP_MANAGED ? console.error : console.log;
+    log(`[HTTP] Port ${HTTP_PORT} liberada: este processo assumiu o servidor (failover)`);
+    shimAnnounced = false;
+  }
 
   if (!BIND_IS_LOOPBACK) {
     const log = IS_MCP_MANAGED ? console.error : console.log;
@@ -2252,7 +2276,7 @@ httpServer.listen(HTTP_PORT, BIND_HOST, async () => {
 
   // Start HTTPS server in same process, sharing state with HTTP server
   startHttpsServer();
-});
+}
 
 // HTTPS server setup — only called from HTTP listen callback to ensure
 // it runs in the same process that owns the HTTP port and shared state.

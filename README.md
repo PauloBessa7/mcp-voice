@@ -559,6 +559,9 @@ npm start            # node dist/unified-server.js
   (depende do serviço do navegador). O reconhecimento Swift do servidor está em `en-US`
   e exige macOS 26+.
 - Só um cliente de áudio (WebSocket) por vez no servidor.
+- Várias sessões do Claude: só a primeira sobe o servidor (porta 5111); as outras são pontes (shims).
+  Se a dona cair, um shim assume a porta em até ~5 s (failover), mas as filas em memória se perdem.
+  Ainda não há como escolher/ver qual sessão é a dona.
 - As filas e sessões ficam em memória: reiniciar o servidor apaga a conversa.
   Só o consumo e os anexos são gravados em disco.
 - Muitas peças dependem de o Claude obedecer a instruções (rodar o waiter em
@@ -568,13 +571,8 @@ npm start            # node dist/unified-server.js
 
 ## Problemas conhecidos e próximos passos
 
-- **Botão "Texto do terminal" não aparece quando o Claude usa `speak`.**
-  Em `src/usage.ts` (função `applyStopResult`, por volta da linha 612), o
-  `terminalText` só é gravado quando `msg.spokenText === undefined`. Mensagens
-  que vieram de um `speak` sempre têm `spokenText`, então o texto do terminal
-  nunca é anexado a elas e o botão não é criado. Próximo passo: decidir se o texto
-  do terminal deve ser gravado também nesses casos (talvez só quando for diferente
-  do que foi falado).
+- Escolher/ver qual sessão é a dona do servidor de voz e transferir a porta (issue #5) ainda não existe;
+  só há o failover automático. O menu ⋮ também não avisa quando a sessão excluída é a dona.
 - Não há arquivo `LICENSE` (veja [Créditos e licença](#créditos-e-licença)).
 - Reconhecimento Swift fixo em `en-US` (`swift/speech-recognizer/Sources/SpeechRecognizer/main.swift`).
 - Os endpoints legados (`dequeue-utterances`, `wait-for-utterances`,
